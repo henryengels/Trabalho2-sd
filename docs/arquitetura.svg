@@ -52,7 +52,7 @@
   <text x="652" y="430" text-anchor="middle" class="item">CORS restrito</text>
   <text x="652" y="450" text-anchor="middle" class="item">JSON → Protobuf binário</text>
   <text x="652" y="470" text-anchor="middle" class="item">orquestra os serviços</text>
-  <text x="652" y="490" text-anchor="middle" class="item">gRPC → HTTP (409, 422, 503)</text>
+  <text x="652" y="490" text-anchor="middle" class="item">gRPC → HTTP (400, 409, 503)</text>
   <text x="652" y="510" text-anchor="middle" class="item">segredos via .env</text>
 
   <!-- conta-service (Java) -->

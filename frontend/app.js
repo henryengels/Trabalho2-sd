@@ -273,7 +273,7 @@ function configurar() {
       $("form-transferencia").reset();
       avisar(`${resultado.mensagem} Novo saldo: ${moeda.format(resultado.saldo_centavos / 100)}.`);
     } finally {
-      // Transferências recusadas (422) também ficam registradas no extrato.
+      // Transferências recusadas (400) também ficam registradas no extrato.
       if (sessao) atualizarExtrato();
     }
   });

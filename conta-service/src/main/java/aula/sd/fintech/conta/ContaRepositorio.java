@@ -10,8 +10,8 @@ import java.util.Map;
 import java.util.Optional;
 import java.util.function.BooleanSupplier;
 
-// Acesso à tabela conta.contas por JDBC. Toda leitura e alteração de saldo do
-// sistema passa por esta classe.
+// Acesso às tabelas conta.contas e conta.movimentacoes por JDBC. Toda leitura e
+// alteração de saldo do sistema passa por esta classe.
 public class ContaRepositorio {
 
     // Linha da tabela conta.contas.
@@ -19,7 +19,13 @@ public class ContaRepositorio {
     }
 
     // Resultado de uma movimentação: motivoRecusa é null quando ela foi efetivada.
-    public record Movimentacao(String motivoRecusa, long saldoCentavos) {
+    // repetida indica que a chave de idempotência já estava gravada: nada foi alterado
+    // agora, e o saldo é o registrado quando a operação foi efetivada.
+    public record Movimentacao(String motivoRecusa, long saldoCentavos, boolean repetida) {
+        public Movimentacao(String motivoRecusa, long saldoCentavos) {
+            this(motivoRecusa, saldoCentavos, false);
+        }
+
         public boolean aprovada() {
             return motivoRecusa == null;
         }
@@ -75,11 +81,19 @@ public class ContaRepositorio {
     // Débito e crédito acontecem na mesma transação do banco: ou os dois são
     // gravados (commit) ou nenhum (rollback). chamadaCancelada informa se quem chamou
     // já desistiu; nesse caso a transferência é desfeita em vez de confirmada.
-    public Movimentacao transferir(String origem, String destino, long valor,
+    // chaveIdempotencia identifica a operação: se ela já foi efetivada antes, o resultado
+    // gravado é devolvido e nenhum saldo muda.
+    public Movimentacao transferir(String chaveIdempotencia, String origem, String destino, long valor,
                                    BooleanSupplier chamadaCancelada) throws SQLException {
         try (Connection conexao = banco.getConnection()) {
             conexao.setAutoCommit(false);
             try {
+                Optional<Movimentacao> jaEfetivada = buscarEfetivada(conexao, chaveIdempotencia);
+                if (jaEfetivada.isPresent()) {
+                    conexao.rollback();
+                    return jaEfetivada.get();
+                }
+
                 // FOR UPDATE bloqueia as duas linhas até o fim da transação, então duas
                 // transferências simultâneas da mesma conta não leem o mesmo saldo.
                 // ORDER BY id faz todas as transações bloquearem as contas na mesma
@@ -109,6 +123,7 @@ public class ContaRepositorio {
 
                 long saldoOrigem = somarAoSaldo(conexao, origem, -valor);
                 somarAoSaldo(conexao, destino, valor);
+                registrarEfetivada(conexao, chaveIdempotencia, "TRANSFERENCIA", origem, destino, valor, saldoOrigem);
                 confirmar(conexao, chamadaCancelada);
                 return new Movimentacao(null, saldoOrigem);
             } catch (SQLException | RuntimeException e) {
@@ -119,19 +134,27 @@ public class ContaRepositorio {
     }
 
     // Crédito numa transação, para também poder ser desfeito se quem chamou desistir.
-    // RETURNING devolve o saldo resultante.
-    public Movimentacao depositar(String conta, long valor, BooleanSupplier chamadaCancelada) throws SQLException {
+    // RETURNING devolve o saldo resultante. Idempotente como a transferência.
+    public Movimentacao depositar(String chaveIdempotencia, String conta, long valor,
+                                  BooleanSupplier chamadaCancelada) throws SQLException {
         if (valor <= 0) {
             return new Movimentacao("Valor deve ser maior que zero.", 0L);
         }
         try (Connection conexao = banco.getConnection()) {
             conexao.setAutoCommit(false);
             try {
+                Optional<Movimentacao> jaEfetivada = buscarEfetivada(conexao, chaveIdempotencia);
+                if (jaEfetivada.isPresent()) {
+                    conexao.rollback();
+                    return jaEfetivada.get();
+                }
+
                 Long saldo = somarAoSaldoSeExistir(conexao, conta, valor);
                 if (saldo == null) {
                     conexao.rollback();
                     return new Movimentacao("Conta não encontrada.", 0L);
                 }
+                registrarEfetivada(conexao, chaveIdempotencia, "DEPOSITO", null, conta, valor, saldo);
                 confirmar(conexao, chamadaCancelada);
                 return new Movimentacao(null, saldo);
             } catch (SQLException | RuntimeException e) {
@@ -141,10 +164,58 @@ public class ContaRepositorio {
         }
     }
 
+    // Procura uma operação já efetivada com a mesma chave. Antes de procurar, pega uma trava
+    // associada à chave (pg_advisory_xact_lock): duas chamadas simultâneas com a mesma chave
+    // ficam em fila, e a segunda só consulta a tabela depois que a primeira terminou (commit
+    // ou rollback). A trava é liberada sozinha no fim da transação e respeita o lock_timeout
+    // da conexão. Sem chave, a operação segue sem essa proteção.
+    private static Optional<Movimentacao> buscarEfetivada(Connection conexao, String chave) throws SQLException {
+        if (chave == null || chave.isBlank()) {
+            return Optional.empty();
+        }
+        try (PreparedStatement trava = conexao.prepareStatement(
+                "SELECT pg_advisory_xact_lock(hashtextextended(?, 0))")) {
+            trava.setString(1, chave);
+            trava.execute();
+        }
+        String sql = "SELECT saldo_resultante_centavos FROM conta.movimentacoes WHERE chave_idempotencia = ?";
+        try (PreparedStatement comando = conexao.prepareStatement(sql)) {
+            comando.setString(1, chave);
+            try (ResultSet linha = comando.executeQuery()) {
+                return linha.next()
+                       ? Optional.of(new Movimentacao(null, linha.getLong(1), true))
+                       : Optional.empty();
+            }
+        }
+    }
+
+    // Grava a operação na mesma transação que alterou os saldos: ou as duas coisas são
+    // confirmadas juntas, ou nenhuma. A chave primária impede uma segunda linha com a mesma chave.
+    private static void registrarEfetivada(Connection conexao, String chave, String tipo, String origem,
+                                           String destino, long valor, long saldoResultante) throws SQLException {
+        if (chave == null || chave.isBlank()) {
+            return;
+        }
+        String sql = """
+                INSERT INTO conta.movimentacoes
+                    (chave_idempotencia, tipo, conta_origem, conta_destino, valor_centavos, saldo_resultante_centavos)
+                VALUES (?, ?, ?, ?, ?, ?)
+                """;
+        try (PreparedStatement comando = conexao.prepareStatement(sql)) {
+            comando.setString(1, chave);
+            comando.setString(2, tipo);
+            comando.setString(3, origem);
+            comando.setString(4, destino);
+            comando.setLong(5, valor);
+            comando.setLong(6, saldoResultante);
+            comando.executeUpdate();
+        }
+    }
+
     // Último ponto antes de gravar. Se o prazo do chamador (pagamento-service) já acabou,
-    // ele registrou a transação como FALHA; confirmar agora movimentaria dinheiro que o
-    // histórico diz não ter sido movimentado. Por isso a operação é desfeita.
-    // Ainda resta uma janela pequena: o commit terminar e a resposta se perder na rede.
+    // a operação é desfeita: ele vai tentar de novo com a mesma chave ou registrar FALHA.
+    // Se o commit terminar e a resposta se perder na rede, a nova tentativa encontra a
+    // chave em conta.movimentacoes e recebe o resultado já gravado.
     private static void confirmar(Connection conexao, BooleanSupplier chamadaCancelada) throws SQLException {
         if (chamadaCancelada.getAsBoolean()) {
             throw new ChamadaCanceladaException();

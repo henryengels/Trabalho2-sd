@@ -171,7 +171,7 @@
       <text x="700" y="334">aprovada / motivo da recusa</text>
       <text x="687" y="372">UPDATE status APROVADA / RECUSADA</text>
       <text x="492" y="410">ProcessarTransacaoResponse</text>
-      <text x="100" y="448" font-weight="600">201 Created  ou  422 (recusada) · JSON</text>
+      <text x="100" y="448" font-weight="600">201 Created  ou  400 (recusada) · JSON</text>
     </g>
   </svg>
 </section>
@@ -242,7 +242,7 @@ request = conta_pb2.TransferirRequest(
         <p><span class="erro">400</span> JSON malformado, campo ausente, formato ou valor inválido, campo extra</p>
         <p><span class="erro">401</span> sem token, token inválido ou expirado (barrado no middleware)</p>
         <p><span class="erro">404</span> comprovante inexistente · <span class="erro">409</span> conta duplicada ou ocupada</p>
-        <p><span class="erro">422</span> saldo insuficiente · 201 com cabeçalho <code>Location</code></p>
+        <p><span class="erro">400</span> saldo insuficiente · 201 com cabeçalho <code>Location</code></p>
         <p><span class="erro">503</span> microsserviço sem resposta</p>
       </div>
 <pre style="font-size:13px;"><span class="c">POST /api/transacoes/deposito {"valor": 10.555}</span>
@@ -310,7 +310,7 @@ request = conta_pb2.TransferirRequest(
 <section class="slide" data-n="10" style="padding-bottom:30px;">
   <div class="faixa"></div>
   <h2>Interface do usuário</h2>
-  <p class="sub" style="margin-bottom:14px;">Erros de validação (400) aparecem em cada campo; transações recusadas (422) ficam no extrato.</p>
+  <p class="sub" style="margin-bottom:14px;">Erros de validação (400) aparecem em cada campo; transações recusadas (400) ficam no extrato.</p>
   <div style="display:flex;gap:26px;flex:1;min-height:0;align-items:flex-start;">
     <img class="tela" src="img/tela-painel.png" alt="Painel" style="height:540px;">
     <img class="tela" src="img/tela-validacao.png" alt="Validação" style="height:470px;">
@@ -341,7 +341,7 @@ request = conta_pb2.TransferirRequest(
         <li><span class="erro">401</span> sem token / token inválido</li>
         <li><span class="erro">400</span> campos ausentes, formato inválido, JSON malformado</li>
         <li><span class="ok">201</span> cadastro, depósito e transferência</li>
-        <li><span class="erro">409</span> conta duplicada · <span class="erro">422</span> saldo insuficiente</li>
+        <li><span class="erro">409</span> conta duplicada · <span class="erro">400</span> saldo insuficiente</li>
         <li><span class="erro">404</span> comprovante inexistente · cabeçalho <code>Location</code></li>
         <li><span class="ok">200</span> login, saldo e extrato</li>
       </ul>

@@ -2,7 +2,7 @@
 # Exercita a API pelo nginx (HTTPS), do mesmo jeito que o frontend faz, e confere
 # o status HTTP de cada resposta: 401 sem token, 400 para dados inválidos,
 # 201/200 em caso de sucesso, 404 para transação inexistente, 409 para conta
-# duplicada e 422 para transação recusada. Confere também o cabeçalho Location.
+# duplicada e 400 para transação recusada. Confere também o cabeçalho Location.
 #
 # Uso:  bash scripts/testar-api.sh                     (padrão: https://localhost)
 #       bash scripts/testar-api.sh https://34.123.45.67
@@ -87,9 +87,9 @@ verificar "transferência de R$ 150,50 para $DESTINO" 201 \
 TRANSACAO="$(sed -n 's/.*"transacao_id":"\([^"]*\)".*/\1/p' "$CORPO")"
 LOCATION="$(sed -n 's/^[Ll]ocation: *\([^[:space:]]*\).*/\1/p' "$CABECALHOS")"
 verificar "cabeçalho Location do 201 aponta para o comprovante" "/api/transacoes/$TRANSACAO" "$LOCATION"
-verificar "transferência acima do saldo (recusada)" 422 \
+verificar "transferência acima do saldo (recusada)" 400 \
     "$(requisicao POST /api/transacoes/transferencia "{\"conta_destino\":\"$DESTINO\",\"valor\":100000}" "$TOKEN")"
-verificar "transferência para conta inexistente (recusada)" 422 \
+verificar "transferência para conta inexistente (recusada)" 400 \
     "$(requisicao POST /api/transacoes/transferencia '{"conta_destino":"conta_que_nao_existe","valor":5}' "$TOKEN")"
 
 echo

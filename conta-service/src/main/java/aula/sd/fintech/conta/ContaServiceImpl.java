@@ -31,6 +31,8 @@ public class ContaServiceImpl extends ContaServiceGrpc.ContaServiceImplBase {
     private static final int SENHA_MIN = 8;
     private static final int SENHA_MAX = 72;
     private static final int TITULAR_MAX = 100;
+    // Tamanho da coluna conta.movimentacoes.chave_idempotencia (um UUID tem 36 caracteres).
+    private static final int CHAVE_IDEMPOTENCIA_MAX = 64;
 
     // Hash usado quando a conta não existe: a verificação BCrypt é feita mesmo assim,
     // para que o tempo de resposta não revele quais contas estão cadastradas.
@@ -140,9 +142,15 @@ public class ContaServiceImpl extends ContaServiceGrpc.ContaServiceImplBase {
         String origem = request.getContaOrigem();
         String destino = request.getContaDestino();
         long valor = request.getValorCentavos();
+        String chave = request.getChaveIdempotencia();
 
-        System.out.printf("Transferência recebida: origem=%s, destino=%s, valor=%s%n",
-                          origem, destino, formatarReais(valor));
+        System.out.printf("Transferência recebida: origem=%s, destino=%s, valor=%s, chave=%s%n",
+                          origem, destino, formatarReais(valor), chave);
+
+        if (chave.length() > CHAVE_IDEMPOTENCIA_MAX) {
+            responderErro(responseObserver, Status.INVALID_ARGUMENT, "Chave de idempotência muito longa.");
+            return;
+        }
 
         try {
             // A validação e o débito/crédito acontecem dentro de uma transação do banco,
@@ -151,7 +159,7 @@ public class ContaServiceImpl extends ContaServiceGrpc.ContaServiceImplBase {
             // pelo pagamento-service se esgota ou quando ele desiste da chamada.
             Context chamada = Context.current();
             ContaRepositorio.Movimentacao resultado =
-                    repositorio.transferir(origem, destino, valor, chamada::isCancelled);
+                    repositorio.transferir(chave, origem, destino, valor, chamada::isCancelled);
 
             TransferirResponse resposta = TransferirResponse.newBuilder()
                                                             .setAprovada(resultado.aprovada())
@@ -161,7 +169,9 @@ public class ContaServiceImpl extends ContaServiceGrpc.ContaServiceImplBase {
                                                             .setSaldoOrigemCentavos(resultado.saldoCentavos())
                                                             .build();
 
-            System.out.printf("Resultado: aprovada=%s, mensagem=%s%n", resposta.getAprovada(), resposta.getMensagem());
+            // repetida=true: a chave já estava gravada, então nenhum saldo mudou nesta chamada.
+            System.out.printf("Resultado: aprovada=%s, repetida=%s, mensagem=%s%n",
+                              resposta.getAprovada(), resultado.repetida(), resposta.getMensagem());
 
             responseObserver.onNext(resposta);
             responseObserver.onCompleted();
@@ -176,12 +186,19 @@ public class ContaServiceImpl extends ContaServiceGrpc.ContaServiceImplBase {
     public void depositar(DepositarRequest request, StreamObserver<DepositarResponse> responseObserver) {
         String conta = request.getConta();
         long valor = request.getValorCentavos();
+        String chave = request.getChaveIdempotencia();
 
-        System.out.printf("Depósito recebido: conta=%s, valor=%s%n", conta, formatarReais(valor));
+        System.out.printf("Depósito recebido: conta=%s, valor=%s, chave=%s%n", conta, formatarReais(valor), chave);
+
+        if (chave.length() > CHAVE_IDEMPOTENCIA_MAX) {
+            responderErro(responseObserver, Status.INVALID_ARGUMENT, "Chave de idempotência muito longa.");
+            return;
+        }
 
         try {
             Context chamada = Context.current();
-            ContaRepositorio.Movimentacao resultado = repositorio.depositar(conta, valor, chamada::isCancelled);
+            ContaRepositorio.Movimentacao resultado =
+                    repositorio.depositar(chave, conta, valor, chamada::isCancelled);
 
             DepositarResponse resposta = DepositarResponse.newBuilder()
                                                           .setAprovada(resultado.aprovada())
@@ -191,7 +208,9 @@ public class ContaServiceImpl extends ContaServiceGrpc.ContaServiceImplBase {
                                                           .setSaldoCentavos(resultado.saldoCentavos())
                                                           .build();
 
-            System.out.printf("Resultado: aprovada=%s, mensagem=%s%n", resposta.getAprovada(), resposta.getMensagem());
+            // repetida=true: a chave já estava gravada, então nenhum saldo mudou nesta chamada.
+            System.out.printf("Resultado: aprovada=%s, repetida=%s, mensagem=%s%n",
+                              resposta.getAprovada(), resultado.repetida(), resposta.getMensagem());
 
             responseObserver.onNext(resposta);
             responseObserver.onCompleted();

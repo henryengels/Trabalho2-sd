@@ -13,3 +13,20 @@ CREATE TABLE IF NOT EXISTS conta.contas (
     saldo_centavos BIGINT       NOT NULL DEFAULT 0 CHECK (saldo_centavos >= 0),
     criada_em      TIMESTAMPTZ  NOT NULL DEFAULT now()
 );
+
+-- Uma linha por transferência ou depósito efetivado, gravada na mesma transação que
+-- altera os saldos. A chave primária é a chave de idempotência enviada por quem chamou:
+-- se a mesma operação chegar de novo (nova tentativa após uma resposta perdida), ela é
+-- encontrada aqui e o dinheiro não é movido outra vez.
+CREATE TABLE IF NOT EXISTS conta.movimentacoes (
+    chave_idempotencia        VARCHAR(64) PRIMARY KEY,
+    tipo                      VARCHAR(15) NOT NULL CHECK (tipo IN ('TRANSFERENCIA', 'DEPOSITO')),
+    -- NULL em depósitos, que não têm conta de origem.
+    conta_origem              VARCHAR(30),
+    conta_destino             VARCHAR(30) NOT NULL,
+    valor_centavos            BIGINT      NOT NULL CHECK (valor_centavos > 0),
+    -- Saldo da conta de origem (transferência) ou da conta creditada (depósito) logo
+    -- após a operação; é o valor devolvido quando a chamada é repetida.
+    saldo_resultante_centavos BIGINT      NOT NULL,
+    criada_em                 TIMESTAMPTZ NOT NULL DEFAULT now()
+);

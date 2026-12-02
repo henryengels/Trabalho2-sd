@@ -51,11 +51,12 @@ ferramentas como o DBeaver.
 5. O gateway monta um `ProcessarTransacaoRequest` (Protobuf). A conta de origem vem do token, nunca do
    corpo. A mensagem segue por gRPC ao `pagamento-service` (Python).
 6. O `pagamento-service` grava a transação como `PENDENTE` e chama `ContaService.Transferir` por gRPC no
-   `conta-service` (Java).
+   `conta-service` (Java), enviando o id da transação como **chave de idempotência**.
 7. O `conta-service` abre uma transação no seu banco (`fintech_contas`). Bloqueia as duas contas (`SELECT ... FOR UPDATE`),
-   valida existência e saldo, debita, credita e faz commit.
-8. O `pagamento-service` atualiza a transação para `APROVADA` ou `RECUSADA` e responde ao gateway.
-9. O gateway converte a resposta em JSON: **201 Created**, ou **422** quando a regra de negócio recusou
+   valida existência e saldo, debita, credita, grava a chave em `conta.movimentacoes` e faz commit.
+8. O `pagamento-service` atualiza a transação para `APROVADA` ou `RECUSADA` e responde ao gateway. Se o
+   `conta-service` não responder, ele repete a chamada com a mesma chave (até 4 tentativas).
+9. O gateway converte a resposta em JSON: **201 Created**, ou **400** quando a regra de negócio recusou
    (saldo insuficiente, destino inexistente).
 
 ## API REST do gateway
@@ -70,7 +71,7 @@ Documentação interativa (Swagger): `https://<host>/api/docs`.
 | GET    | `/api/contas/me`                 | sim   | `ContaService.ConsultarSaldo`                                   | 200     | 401                 |
 | GET    | `/api/contas/me/extrato?limite=` | sim   | `ConsultarSaldo` (Java) e `ListarTransacoes` (Python) em paralelo | 200     | 400, 401            |
 | POST   | `/api/transacoes/deposito`       | sim   | `PagamentoService.RealizarDeposito` → `ContaService.Depositar`  | **201** | 400, 401, 409, 503  |
-| POST   | `/api/transacoes/transferencia`  | sim   | `PagamentoService.ProcessarTransacao` → `ContaService.Transferir` | **201** | 400, 401, 409, 422, 503 |
+| POST   | `/api/transacoes/transferencia`  | sim   | `PagamentoService.ProcessarTransacao` → `ContaService.Transferir` | **201** | 400, 401, 409, 503 |
 | GET    | `/api/transacoes/{id}`           | sim   | `PagamentoService.ConsultarTransacao` (comprovante)             | 200     | 400, 401, 404       |
 
 As respostas **201** trazem o cabeçalho `Location` com o endereço do recurso criado: `/api/contas/me` no
@@ -81,15 +82,14 @@ Significado dos status:
 | Status                      | Quando                                                                                       |
 |-----------------------------|----------------------------------------------------------------------------------------------|
 | 200 OK / 201 Created        | Consulta ou login bem-sucedidos / conta, depósito ou transferência criados                   |
-| 400 Bad Request             | JSON malformado, campo ausente, tipo ou formato inválido, campo desconhecido, transferência para a própria conta |
+| 400 Bad Request             | JSON malformado, campo ausente, tipo ou formato inválido, campo desconhecido, transferência para a própria conta; ou transação recusada pela regra de negócio, como saldo insuficiente (fica registrada como `RECUSADA`) |
 | 401 Unauthorized            | Token ausente, inválido ou expirado (barrado no middleware) ou login com senha errada        |
 | 404 Not Found               | Transação inexistente ou de outra conta (comprovante)                                        |
 | 409 Conflict                | Cadastro com conta já existente, ou conta ocupada por outra operação além de 2 s (nada é gravado; pode repetir) |
-| 422 Unprocessable Entity    | Transação válida recusada pela regra de negócio (fica registrada como `RECUSADA`)            |
 | 429 Too Many Requests       | Limite de requisições do nginx excedido                                                      |
 | 503 Service Unavailable     | Um microsserviço não respondeu no prazo                                                      |
 
-Exemplo de erro 400:
+Exemplo de erro 400 de validação:
 
 ```json
 {
@@ -98,6 +98,18 @@ Exemplo de erro 400:
     {"campo": "valor", "mensagem": "Use no máximo 2 casas decimais."},
     {"campo": "conta_destino", "mensagem": "Campo obrigatório."}
   ]
+}
+```
+
+Exemplo de erro 400 por regra de negócio (a transação recusada fica no extrato):
+
+```json
+{
+  "detail": "Saldo insuficiente.",
+  "transacao_id": "0b6f4c1e-5d2a-4f0e-9b56-3f1f7a2c8d10",
+  "status": "RECUSADA",
+  "mensagem": "Saldo insuficiente.",
+  "saldo_centavos": 84950
 }
 ```
 
@@ -136,6 +148,7 @@ instância PostgreSQL:
 | Banco                | Usuário         | Microsserviço       | Tabela                 | Conteúdo                                                                   |
 |----------------------|-----------------|---------------------|------------------------|----------------------------------------------------------------------------|
 | `fintech_contas`     | `conta_app`     | `conta-service`     | `conta.contas`         | `id`, `titular`, `senha_hash` (BCrypt), `saldo_centavos` (`CHECK >= 0`), `criada_em` |
+|                      |                 |                     | `conta.movimentacoes`  | `chave_idempotencia` (chave primária), `tipo`, contas, `valor_centavos`, `saldo_resultante_centavos`, `criada_em` |
 | `fintech_pagamentos` | `pagamento_app` | `pagamento-service` | `pagamento.transacoes` | `id` (UUID), `tipo`, `conta_origem`, `conta_destino`, `valor_centavos`, `status`, `mensagem`, datas |
 
 - O contêiner `preparar-banco` roda [banco/preparar-bancos.sql](banco/preparar-bancos.sql) com o usuário
@@ -160,6 +173,25 @@ Proteções contra operações presas:
 - **Prazo conferido antes do commit.** O `conta-service` recebe o prazo da chamada gRPC. Se o
   `pagamento-service` já desistiu quando a transferência ou o depósito chega ao commit, a operação é
   desfeita, em vez de mover dinheiro que o histórico registrou como `FALHA`.
+
+### Idempotência e novas tentativas
+
+Entre o commit no `conta-service` e a chegada da resposta ao `pagamento-service` a rede pode falhar. Sem
+proteção, o dinheiro já teria sido movido e o histórico marcaria a transação como `FALHA`. Repetir a
+chamada às cegas também não serviria, porque debitaria a conta duas vezes.
+
+- O `pagamento-service` envia o id da transação (UUID) como `chave_idempotencia` em `Transferir` e
+  `Depositar`.
+- O `conta-service` grava a chave em `conta.movimentacoes` **na mesma transação** que altera os saldos.
+  Saldos e chave são confirmados juntos ou desfeitos juntos.
+- Quando uma chave já gravada chega de novo, o serviço devolve o resultado guardado (aprovada e o saldo
+  daquele momento) sem tocar nos saldos. Uma trava por chave (`pg_advisory_xact_lock`) põe em fila duas
+  chamadas simultâneas com a mesma chave.
+- Com isso a repetição é segura: quando a chamada termina em `UNAVAILABLE` ou `DEADLINE_EXCEEDED`, o
+  `pagamento-service` tenta de novo com a mesma chave, até 4 vezes (3 s por tentativa, esperas de 0,5 s,
+  1 s e 2 s), sempre dentro do prazo de 10 s recebido do gateway. Se a primeira tentativa foi efetivada e só a resposta
+  se perdeu, a segunda recebe o resultado gravado e a transação é registrada como `APROVADA`.
+- Recusas (saldo insuficiente, conta inexistente) não gravam chave, porque nada foi movido.
 
 ## Segurança
 
@@ -233,7 +265,7 @@ bash scripts/testar-api.sh https://localhost     # ou https://IP_DA_VM
 
 O script cria contas novas e faz 26 verificações: 401 sem token, 400 para dados inválidos e JSON
 malformado, 201 em cadastro, depósito e transferência, o cabeçalho `Location`, 404 para comprovante
-inexistente, 409 para conta duplicada, 422 para saldo insuficiente e 200 nas consultas.
+inexistente, 409 para conta duplicada, 400 para saldo insuficiente e 200 nas consultas.
 
 Também é possível testar pelo **Swagger** (`https://<host>/api/docs`) ou pelo **Postman/Insomnia**,
 importando [docs/postman/Fintech-SD.postman_collection.json](docs/postman/Fintech-SD.postman_collection.json).
@@ -244,8 +276,8 @@ O passo a passo está na seção 5 de [docs/guia-execucao.md](docs/guia-execucao
 - O certificado HTTPS é autoassinado. Com um domínio próprio, basta montar um certificado válido em
   `/etc/nginx/certs` (ver [docs/gcp.md](docs/gcp.md)).
 - O tráfego gRPC interno não usa TLS porque fica restrito à rede privada do Docker na VM.
-- Uma transação marcada como `FALHA` (o conta-service não respondeu a tempo) não é repetida
-  automaticamente, para evitar débito duplicado. O conta-service desfaz a operação se o prazo acabar antes
-  do commit, mas ainda há uma janela pequena: o commit terminar e a resposta se perder na rede.
+- Se o conta-service ficar fora do ar por mais tempo que as 4 tentativas, a transação é registrada como
+  `FALHA` e o cliente recebe 503. Não há uma rotina de conciliação que consulte o conta-service depois
+  para confirmar o desfecho dessas transações.
 - O JWT não tem renovação (refresh token) nem lista de revogação: o usuário entra de novo quando o token
   expira (30 minutos por padrão).

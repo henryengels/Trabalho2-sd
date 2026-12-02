@@ -29,11 +29,12 @@ service ContaService {
       returns (ConsultarSaldoResponse);
 
   // Valida e efetiva uma transferência entre duas contas numa única transação
-  // do banco (débito e crédito acontecem juntos ou não acontecem).
+  // do banco (débito e crédito acontecem juntos ou não acontecem). É idempotente:
+  // repetir a chamada com a mesma chave_idempotencia não move o dinheiro de novo.
   rpc Transferir(TransferirRequest)
       returns (TransferirResponse);
 
-  // Credita um valor em uma conta.
+  // Credita um valor em uma conta. Idempotente pela chave_idempotencia.
   rpc Depositar(DepositarRequest)
       returns (DepositarResponse);
 }
@@ -80,6 +81,11 @@ message TransferirRequest {
   string conta_origem = 1;
   string conta_destino = 2;
   int64 valor_centavos = 3;
+  // Identificador único da operação, gerado por quem chama (o pagamento-service usa o
+  // id da transação). O conta-service grava a chave junto com o débito e o crédito; se
+  // a mesma chave chegar de novo, devolve o resultado já gravado sem mover o dinheiro
+  // outra vez. Isso torna seguro repetir uma chamada cuja resposta se perdeu.
+  string chave_idempotencia = 4;
 }
 
 message TransferirResponse {
@@ -91,6 +97,8 @@ message TransferirResponse {
 message DepositarRequest {
   string conta = 1;
   int64 valor_centavos = 2;
+  // Mesma função da chave em TransferirRequest.
+  string chave_idempotencia = 3;
 }
 
 message DepositarResponse {

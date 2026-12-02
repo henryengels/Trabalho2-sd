@@ -14,10 +14,12 @@ from ..seguranca import Usuario, usuario_atual
 router = APIRouter(prefix="/api/transacoes", tags=["Transações"])
 
 RESPOSTAS_ERRO = {
-    400: {"model": ErroSaida},
+    400: {
+        "model": ErroSaida,
+        "description": "Dados inválidos ou transação recusada pela regra de negócio (ex.: saldo insuficiente)",
+    },
     401: {"model": ErroSaida},
     409: {"model": ErroSaida, "description": "Conta ocupada por outra operação; nada foi gravado"},
-    422: {"model": ErroSaida, "description": "Transação recusada pela regra de negócio (ex.: saldo insuficiente)"},
     503: {"model": ErroSaida, "description": "Microsserviço indisponível"},
 }
 
@@ -30,10 +32,11 @@ def _responder(resposta: pagamento_pb2.ProcessarTransacaoResponse, response: Res
         saldo_centavos=resposta.saldo_origem_centavos,
     )
     if resposta.status != "APROVADA":
-        # A requisição era válida, mas a regra de negócio recusou (saldo insuficiente,
-        # conta de destino inexistente...). A transação fica registrada como RECUSADA.
+        # A regra de negócio recusou (saldo insuficiente, conta de destino inexistente...):
+        # o pedido não pode ser atendido como foi enviado, então a resposta é 400 Bad Request.
+        # A transação fica registrada como RECUSADA e o corpo traz o id e o motivo.
         return JSONResponse(
-            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            status_code=status.HTTP_400_BAD_REQUEST,
             content={"detail": resposta.mensagem, **resultado.model_dump()},
         )
     # 201 Created informa em Location onde consultar o recurso criado (o comprovante).

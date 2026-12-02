@@ -29,8 +29,9 @@ class Configuracoes(BaseSettings):
     contas_porta: int = 9091
     pagamentos_host: str = "localhost"
     pagamentos_porta: int = 9090
-    # Prazo de cada chamada gRPC. Maior que o prazo pagamento → contas (5 s), para que
-    # o gateway receba o erro do serviço de pagamentos em vez de desistir antes.
+    # Prazo de cada chamada gRPC. O pagamento-service recebe esse prazo e distribui nele
+    # as tentativas de chamada ao conta-service (até 4, de no máximo 3 s cada), parando
+    # antes do fim para que o gateway receba a resposta em vez de desistir antes.
     grpc_timeout_segundos: float = 10.0
 
     # Swagger UI em /api/docs.

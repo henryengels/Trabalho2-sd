@@ -58,8 +58,10 @@ class PagamentoServiceImpl(pagamento_pb2_grpc.PagamentoServiceServicer):
               f"valor={_formatar_reais(valor)}")
 
         # O serviço de contas (Java) valida saldo e contas e efetiva o débito/crédito.
+        # O id da transação é a chave de idempotência: se a chamada for repetida, o
+        # conta-service reconhece a operação e não move o dinheiro duas vezes.
         try:
-            resultado = self._contas.transferir(origem, destino, valor)
+            resultado = self._contas.transferir(str(transacao_id), origem, destino, valor, context.time_remaining)
         except grpc.RpcError as erro:
             self._registrar_falha(transacao_id, erro, context)
 
@@ -83,7 +85,7 @@ class PagamentoServiceImpl(pagamento_pb2_grpc.PagamentoServiceServicer):
         print(f"Depósito {transacao_id} recebido: conta={conta}, valor={_formatar_reais(valor)}")
 
         try:
-            resultado = self._contas.depositar(conta, valor)
+            resultado = self._contas.depositar(str(transacao_id), conta, valor, context.time_remaining)
         except grpc.RpcError as erro:
             self._registrar_falha(transacao_id, erro, context)
 
@@ -130,12 +132,12 @@ class PagamentoServiceImpl(pagamento_pb2_grpc.PagamentoServiceServicer):
     def _registrar_falha(self, transacao_id, erro: grpc.RpcError, context) -> None:
         """Marca a transação como FALHA e repassa ao chamador o status gRPC recebido.
 
-        FALHA significa que o resultado não foi confirmado pelo conta-service. Não há
-        nova tentativa automática: repetir uma transferência sem confirmação poderia
-        debitar a conta duas vezes.
+        Chega aqui quando o conta-service devolveu um erro ou quando as novas tentativas
+        (feitas pelo ClienteContasGrpc com a mesma chave de idempotência) se esgotaram
+        sem resposta.
         """
         if erro.code() in (grpc.StatusCode.UNAVAILABLE, grpc.StatusCode.DEADLINE_EXCEEDED):
-            mensagem = "Sem resposta do serviço de contas; transação não confirmada."
+            mensagem = "Sem resposta do serviço de contas após novas tentativas; transação não confirmada."
         else:
             mensagem = erro.details() or "Falha ao chamar o serviço de contas."
         self._repositorio.atualizar_status(transacao_id, "FALHA", mensagem)

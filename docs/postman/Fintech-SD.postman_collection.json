@@ -449,7 +449,7 @@
           ]
         },
         {
-          "name": "Transferência acima do saldo - 422",
+          "name": "Transferência acima do saldo - 400",
           "request": {
             "method": "POST",
             "header": [
@@ -469,7 +469,7 @@
               "listen": "test",
               "script": {
                 "exec": [
-                  "pm.test('422 (saldo insuficiente)', () => pm.response.to.have.status(422));"
+                  "pm.test('400 (saldo insuficiente)', () => pm.response.to.have.status(400));"
                 ]
               }
             }

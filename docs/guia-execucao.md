@@ -84,7 +84,7 @@ Roteiro de demonstração no frontend:
 2. **Abrir conta** com `Ana Souza` / `ana` / `senha-forte-123`. O frontend entra direto no painel.
 3. Depositar `1000,00`. O saldo vai a R$ 1.000,00 e o extrato mostra o depósito APROVADO.
 4. Transferir `150,50` para `bruno`. O saldo vai a R$ 849,50.
-5. Transferir `10000` para `bruno`: a transferência é **RECUSADA** por saldo insuficiente (HTTP 422) e
+5. Transferir `10000` para `bruno`: a transferência é **RECUSADA** por saldo insuficiente (HTTP 400) e
    aparece no extrato.
 6. Transferir para `zeca`: **RECUSADA**, porque a conta de destino não existe.
 7. Tentar abrir conta com `Ana!` e senha `123`: os erros de validação (HTTP 400) aparecem embaixo de cada
@@ -106,7 +106,7 @@ Base da API: `https://localhost/api`. As rotas protegidas exigem o cabeçalho
 ### Postman
 
 O arquivo [postman/Fintech-SD.postman_collection.json](postman/Fintech-SD.postman_collection.json) traz
-todas as rotas, na ordem, com os casos de sucesso e de erro (201, 200, 400, 401, 404, 409, 422), além do
+todas as rotas, na ordem, com os casos de sucesso e de erro (201, 200, 400, 401, 404, 409), além do
 comprovante da transferência pelo endereço do cabeçalho `Location`.
 
 1. No Postman: **Import** → selecione o arquivo da coleção.
