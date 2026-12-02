@@ -78,6 +78,19 @@ public class ContaRepositorio {
         }
     }
 
+    // Conciliação: devolve o saldo gravado com a operação desta chave, ou vazio se ela não
+    // foi efetivada. Só lê dados já confirmados (commit), então não precisa de trava.
+    public Optional<Long> buscarMovimentacao(String chaveIdempotencia) throws SQLException {
+        String sql = "SELECT saldo_resultante_centavos FROM conta.movimentacoes WHERE chave_idempotencia = ?";
+        try (Connection conexao = banco.getConnection();
+             PreparedStatement comando = conexao.prepareStatement(sql)) {
+            comando.setString(1, chaveIdempotencia);
+            try (ResultSet linha = comando.executeQuery()) {
+                return linha.next() ? Optional.of(linha.getLong(1)) : Optional.empty();
+            }
+        }
+    }
+
     // Débito e crédito acontecem na mesma transação do banco: ou os dois são
     // gravados (commit) ou nenhum (rollback). chamadaCancelada informa se quem chamou
     // já desistiu; nesse caso a transferência é desfeita em vez de confirmada.

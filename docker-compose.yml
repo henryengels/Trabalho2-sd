@@ -1,13 +1,12 @@
-# Sobe o sistema completo com "docker compose up -d --build".
+# Ambiente de desenvolvimento: sobe o sistema completo na própria máquina com
+# "docker compose up -d --build". Em produção os mesmos serviços rodam no Cloud Run,
+# com o banco no Cloud SQL (ver docs/gcp.md e scripts/implantar-cloud-run.sh).
 #
 # Apenas o nginx publica portas (80 e 443). Gateway, microsserviços gRPC e banco
 # ficam na rede interna do Compose e se encontram pelo nome do serviço.
 #
-# O servidor PostgreSQL depende do perfil definido em COMPOSE_PROFILES no .env:
-#   local → PostgreSQL 18 em contêiner (desenvolvimento na própria máquina)
-#   gcp   → Cloud SQL for PostgreSQL 18, acessado pelo Cloud SQL Auth Proxy (VM no Google Cloud)
-# Nos dois casos o servidor atende pelo nome "banco" na porta 5432, então os
-# microsserviços não mudam de configuração entre os ambientes.
+# O PostgreSQL 18 roda em contêiner (perfil "local", definido em COMPOSE_PROFILES no
+# .env) e atende pelo nome "banco" na porta 5432.
 #
 # Cada microsserviço tem o próprio banco e o próprio usuário (database-per-service):
 #   conta-service     → banco fintech_contas,     usuário conta_app
@@ -58,6 +57,8 @@ services:
       DB_URL: jdbc:postgresql://banco:5432/fintech_contas
       DB_USUARIO: conta_app
       DB_SENHA: ${DB_CONTAS_SENHA:?defina DB_CONTAS_SENHA no .env}
+      # Demonstração de tolerância a falhas: vazio, "indisponivel" ou "perder-resposta".
+      SIMULAR_FALHA: ${SIMULAR_FALHA_CONTAS:-}
     expose:
       - "9091"
     depends_on:
@@ -79,6 +80,10 @@ services:
       DB_NOME: fintech_pagamentos
       DB_USUARIO: pagamento_app
       DB_SENHA: ${DB_PAGAMENTOS_SENHA:?defina DB_PAGAMENTOS_SENHA no .env}
+      # Demonstração de tolerância a falhas: vazio ou "indisponivel".
+      SIMULAR_FALHA: ${SIMULAR_FALHA_PAGAMENTOS:-}
+      # Idade (s) a partir da qual uma transação PENDENTE é conferida no conta-service.
+      CONCILIACAO_SEGUNDOS: ${CONCILIACAO_SEGUNDOS:-30}
     expose:
       - "9090"
     depends_on:
@@ -114,7 +119,7 @@ services:
     image: postgres:18-alpine
     profiles: ["local"]
     # Publicado só em 127.0.0.1: ferramentas da própria máquina (DBeaver, pgAdmin) conectam,
-    # mas outros computadores da rede não. Na GCP este serviço não existe.
+    # mas outros computadores da rede não.
     ports:
       - "127.0.0.1:${PORTA_BANCO_LOCAL:-15432}:5432"
     environment:
@@ -123,21 +128,6 @@ services:
     volumes:
       # A partir do PostgreSQL 18, a imagem oficial guarda os dados em /var/lib/postgresql/18/docker.
       - dados-postgres:/var/lib/postgresql
-    networks:
-      default:
-        aliases:
-          - banco
-    restart: unless-stopped
-
-  # Perfil "gcp": túnel autenticado e criptografado até o Cloud SQL. Usa a service
-  # account da VM (papel Cloud SQL Client), sem liberar IPs na instância.
-  cloud-sql-proxy:
-    image: gcr.io/cloud-sql-connectors/cloud-sql-proxy:2.14.1
-    profiles: ["gcp"]
-    command:
-      - "--address=0.0.0.0"
-      - "--port=5432"
-      - "${CLOUD_SQL_INSTANCIA:-defina-CLOUD_SQL_INSTANCIA-no-.env}"
     networks:
       default:
         aliases:

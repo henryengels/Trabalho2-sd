@@ -1,24 +1,37 @@
+# syntax=docker/dockerfile:1
 # Imagem do pagamento-service (Python 3.12). Contexto de build: raiz do repositório,
 # porque os stubs gRPC são gerados a partir dos .proto em proto/.
-FROM python:3.12-slim
 
-# Logs aparecem imediatamente no "docker compose logs" e nenhum .pyc é gravado.
-ENV PYTHONUNBUFFERED=1 \
-    PYTHONDONTWRITEBYTECODE=1
+# Estágio 1: instala as dependências num ambiente virtual e gera os stubs gRPC.
+# O compilador de Protobuf (grpcio-tools) fica só neste estágio.
+FROM python:3.12-slim AS build
+ENV PIP_DISABLE_PIP_VERSION_CHECK=1 \
+    PIP_NO_CACHE_DIR=1
 
-WORKDIR /app
-COPY pagamento-service/requirements.txt .
-RUN pip install --no-cache-dir -r requirements.txt
+RUN python -m venv /opt/venv
+COPY pagamento-service/requirements.txt pagamento-service/requirements-build.txt /tmp/
+RUN /opt/venv/bin/pip install -r /tmp/requirements.txt \
+ && pip install --target /ferramentas -r /tmp/requirements-build.txt
 
 # Gera conta_pb2*.py e pagamento_pb2*.py: os mesmos contratos usados pelo Java.
 COPY proto /proto
-RUN mkdir gerado && python -m grpc_tools.protoc -I /proto \
-      --python_out=gerado --grpc_python_out=gerado \
+RUN mkdir /gerado && PYTHONPATH=/ferramentas python -m grpc_tools.protoc -I /proto \
+      --python_out=/gerado --grpc_python_out=/gerado \
       /proto/conta.proto /proto/pagamento.proto
 
-COPY pagamento-service/pagamento pagamento
+# Estágio 2: só o interpretador, as dependências de execução, os stubs e o código.
+FROM python:3.12-slim
+# Logs aparecem imediatamente (docker compose logs, Cloud Logging) e nenhum .pyc é gravado.
+ENV PYTHONUNBUFFERED=1 \
+    PYTHONDONTWRITEBYTECODE=1 \
+    PATH=/opt/venv/bin:$PATH
 
 RUN useradd --system --no-create-home fintech
+WORKDIR /app
+COPY --from=build /opt/venv /opt/venv
+COPY --from=build /gerado gerado
+COPY pagamento-service/pagamento pagamento
+
 USER fintech
 EXPOSE 9090
 CMD ["python", "-m", "pagamento.servidor"]

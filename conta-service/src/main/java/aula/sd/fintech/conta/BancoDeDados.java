@@ -17,19 +17,19 @@ public final class BancoDeDados {
     private BancoDeDados() {
     }
 
-    public static HikariDataSource conectar(String url, String usuario, String senha) {
+    public static HikariDataSource conectar(String url, String usuario, String senha, int conexoesMaximas) {
         HikariConfig config = new HikariConfig();
         config.setPoolName("conta-service");
         config.setJdbcUrl(url);
         config.setUsername(usuario);
         config.setPassword(senha);
-        config.setMaximumPoolSize(10);
+        // Máximo de conexões abertas por instância do serviço (variável DB_POOL_MAX).
+        config.setMaximumPoolSize(conexoesMaximas);
         // Limites de cada conexão: no máximo 2 s esperando um lock (ex.: conta bloqueada por
         // outra transferência) e 5 s por comando. Sem eles o PostgreSQL espera para sempre,
         // e uma consulta travada prenderia uma thread gRPC e uma conexão do pool.
         config.setConnectionInitSql("SET lock_timeout = '2s'; SET statement_timeout = '5s'");
-        // Em contêineres, o banco (ou o Cloud SQL Auth Proxy) pode demorar alguns
-        // segundos para aceitar conexões. O pool insiste por até 60 s antes de desistir.
+        // Em contêineres, o banco pode demorar alguns segundos para aceitar conexões. O pool insiste por até 60 s antes de desistir.
         config.setInitializationFailTimeout(60_000);
         return new HikariDataSource(config);
     }

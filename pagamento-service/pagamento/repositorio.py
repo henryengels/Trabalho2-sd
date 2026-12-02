@@ -67,6 +67,22 @@ class TransacaoRepositorio:
                 (status, mensagem[:200], transacao_id),
             )
 
+    def concluir_pendente(self, transacao_id: uuid.UUID, status: str, mensagem: str) -> None:
+        """Conciliação: define o desfecho de uma transação que ainda está PENDENTE.
+
+        O filtro por status impede que duas conferências simultâneas (ou a própria
+        operação, se terminar nesse instante) sobrescrevam um resultado já gravado.
+        """
+        with self._pool.connection() as conexao:
+            conexao.execute(
+                """
+                UPDATE pagamento.transacoes
+                SET status = %s, mensagem = %s, atualizada_em = now()
+                WHERE id = %s AND status = 'PENDENTE'
+                """,
+                (status, mensagem[:200], transacao_id),
+            )
+
     def listar(self, conta: str, limite: int) -> list[TransacaoRegistrada]:
         with self._pool.connection() as conexao:
             linhas = conexao.execute(

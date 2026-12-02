@@ -112,6 +112,9 @@ class TransacaoSaida(BaseModel):
 class ExtratoSaida(BaseModel):
     conta: ContaSaida
     transacoes: list[TransacaoSaida]
+    # False quando o pagamento-service não respondeu: o saldo é devolvido mesmo assim
+    # e a lista de transações vem vazia.
+    historico_disponivel: bool = True
 
 
 class ErroCampo(BaseModel):

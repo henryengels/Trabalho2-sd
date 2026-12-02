@@ -1,5 +1,6 @@
 // Frontend da fintech. Fala apenas com o API Gateway, pelo caminho relativo /api
-// (o nginx encaminha para o FastAPI). Nunca acessa os microsserviços gRPC diretamente.
+// (o nginx que serve esta página encaminha para o FastAPI). Nunca acessa os
+// microsserviços gRPC diretamente.
 "use strict";
 
 const API = "/api";
@@ -122,6 +123,10 @@ async function atualizarExtrato() {
     const extrato = await chamarApi("/contas/me/extrato?limite=30");
     $("saldo").textContent = moeda.format(extrato.conta.saldo_centavos / 100);
     desenharExtrato(extrato.transacoes);
+    // Quando o serviço de pagamentos está fora do ar, o gateway devolve só o saldo.
+    const semHistorico = extrato.historico_disponivel === false;
+    $("extrato-indisponivel").hidden = !semHistorico;
+    if (semHistorico) $("extrato-vazio").hidden = true;
   } catch (erro) {
     avisar(erro.message, "erro");
   }

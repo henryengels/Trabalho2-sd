@@ -2,6 +2,8 @@ package aula.sd.fintech.conta;
 
 import aula.sd.fintech.grpc.AutenticarRequest;
 import aula.sd.fintech.grpc.AutenticarResponse;
+import aula.sd.fintech.grpc.ConsultarMovimentacaoRequest;
+import aula.sd.fintech.grpc.ConsultarMovimentacaoResponse;
 import aula.sd.fintech.grpc.ConsultarSaldoRequest;
 import aula.sd.fintech.grpc.ConsultarSaldoResponse;
 import aula.sd.fintech.grpc.ContaServiceGrpc;
@@ -39,9 +41,15 @@ public class ContaServiceImpl extends ContaServiceGrpc.ContaServiceImplBase {
     private static final String HASH_PARA_CONTA_INEXISTENTE = BCrypt.hashpw("conta-inexistente", BCrypt.gensalt());
 
     private final ContaRepositorio repositorio;
+    // Demonstração (SIMULAR_FALHA=perder-resposta): depois de gravar uma transferência ou um
+    // depósito, responde UNAVAILABLE no lugar do resultado, como se a resposta tivesse se
+    // perdido na rede. A nova tentativa do pagamento-service chega com a mesma chave de
+    // idempotência e recebe o resultado gravado, sem mover o dinheiro outra vez.
+    private final boolean perderPrimeiraResposta;
 
-    public ContaServiceImpl(ContaRepositorio repositorio) {
+    public ContaServiceImpl(ContaRepositorio repositorio, boolean perderPrimeiraResposta) {
         this.repositorio = repositorio;
+        this.perderPrimeiraResposta = perderPrimeiraResposta;
     }
 
     @Override
@@ -173,6 +181,9 @@ public class ContaServiceImpl extends ContaServiceGrpc.ContaServiceImplBase {
             System.out.printf("Resultado: aprovada=%s, repetida=%s, mensagem=%s%n",
                               resposta.getAprovada(), resultado.repetida(), resposta.getMensagem());
 
+            if (respostaPerdida(resultado, responseObserver)) {
+                return;
+            }
             responseObserver.onNext(resposta);
             responseObserver.onCompleted();
         } catch (ContaRepositorio.ChamadaCanceladaException e) {
@@ -212,6 +223,9 @@ public class ContaServiceImpl extends ContaServiceGrpc.ContaServiceImplBase {
             System.out.printf("Resultado: aprovada=%s, repetida=%s, mensagem=%s%n",
                               resposta.getAprovada(), resultado.repetida(), resposta.getMensagem());
 
+            if (respostaPerdida(resultado, responseObserver)) {
+                return;
+            }
             responseObserver.onNext(resposta);
             responseObserver.onCompleted();
         } catch (ContaRepositorio.ChamadaCanceladaException e) {
@@ -219,6 +233,40 @@ public class ContaServiceImpl extends ContaServiceGrpc.ContaServiceImplBase {
         } catch (SQLException e) {
             responderErroBanco(responseObserver, e);
         }
+    }
+
+    @Override
+    public void consultarMovimentacao(ConsultarMovimentacaoRequest request,
+                                      StreamObserver<ConsultarMovimentacaoResponse> responseObserver) {
+        String chave = request.getChaveIdempotencia();
+        if (chave.isBlank() || chave.length() > CHAVE_IDEMPOTENCIA_MAX) {
+            responderErro(responseObserver, Status.INVALID_ARGUMENT, "Chave de idempotência inválida.");
+            return;
+        }
+        try {
+            Optional<Long> saldo = repositorio.buscarMovimentacao(chave);
+
+            System.out.printf("Conciliação: chave=%s, efetivada=%s%n", chave, saldo.isPresent());
+
+            responseObserver.onNext(ConsultarMovimentacaoResponse.newBuilder()
+                                                                 .setEfetivada(saldo.isPresent())
+                                                                 .setSaldoResultanteCentavos(saldo.orElse(0L))
+                                                                 .build());
+            responseObserver.onCompleted();
+        } catch (SQLException e) {
+            responderErroBanco(responseObserver, e);
+        }
+    }
+
+    // Falha simulada: a operação acabou de ser gravada (não é uma repetição), mas quem chamou
+    // recebe UNAVAILABLE em vez do resultado.
+    private boolean respostaPerdida(ContaRepositorio.Movimentacao resultado, StreamObserver<?> responseObserver) {
+        if (!perderPrimeiraResposta || !resultado.aprovada() || resultado.repetida()) {
+            return false;
+        }
+        System.out.println("Falha simulada: operação gravada, resposta descartada (UNAVAILABLE).");
+        responderErro(responseObserver, Status.UNAVAILABLE, "Resposta perdida (falha simulada).");
+        return true;
     }
 
     // O chamador já desistiu; a resposta provavelmente não chegará, mas a chamada é encerrada

@@ -27,6 +27,10 @@
             <artifactId>postgresql</artifactId>
         </dependency>
         <dependency>
+            <groupId>com.google.cloud.sql</groupId>
+            <artifactId>postgres-socket-factory</artifactId>
+        </dependency>
+        <dependency>
             <groupId>com.zaxxer</groupId>
             <artifactId>HikariCP</artifactId>
         </dependency>
@@ -70,6 +74,12 @@
                             <transformers>
                                 <transformer implementation="org.apache.maven.plugins.shade.resource.ManifestResourceTransformer">
                                     <mainClass>aula.sd.fintech.conta.ServidorContasGrpc</mainClass>
+                                    <!-- Algumas dependências do conector do Cloud SQL (dnsjava) guardam
+                                         classes em META-INF/versions/; sem esta marca a JVM não as
+                                         enxerga dentro do jar único e o serviço não inicia. -->
+                                    <manifestEntries>
+                                        <Multi-Release>true</Multi-Release>
+                                    </manifestEntries>
                                 </transformer>
                                 <!-- Junta os arquivos META-INF/services; o gRPC descobre o
                                      transporte Netty e os resolvedores de nome por eles. -->

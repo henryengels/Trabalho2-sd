@@ -1,0 +1,3 @@
+# Só para gerar os stubs gRPC a partir de proto/ (não vai para a imagem final).
+grpcio-tools==1.68.1
+protobuf==5.29.6

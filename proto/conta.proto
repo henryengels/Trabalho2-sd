@@ -37,6 +37,12 @@ service ContaService {
   // Credita um valor em uma conta. Idempotente pela chave_idempotencia.
   rpc Depositar(DepositarRequest)
       returns (DepositarResponse);
+
+  // Informa se a transferência ou o depósito com esta chave de idempotência foi
+  // efetivado. Usado pelo pagamento-service na conciliação: quando uma operação ficou
+  // sem resposta mesmo depois das novas tentativas, ele pergunta aqui qual foi o desfecho.
+  rpc ConsultarMovimentacao(ConsultarMovimentacaoRequest)
+      returns (ConsultarMovimentacaoResponse);
 }
 
 message CriarContaRequest {
@@ -105,4 +111,15 @@ message DepositarResponse {
   bool aprovada = 1;
   string mensagem = 2;
   int64 saldo_centavos = 3;
+}
+
+message ConsultarMovimentacaoRequest {
+  string chave_idempotencia = 1;
+}
+
+message ConsultarMovimentacaoResponse {
+  // true: a operação foi gravada (o dinheiro foi movido). false: nada foi gravado.
+  bool efetivada = 1;
+  // Saldo registrado logo após a operação (0 quando não efetivada).
+  int64 saldo_resultante_centavos = 2;
 }

@@ -1,7 +1,7 @@
 # Guia de execução local
 
 Sobe o sistema inteiro na própria máquina com Docker Compose. O servidor PostgreSQL 18 roda em contêiner
-(perfil `local`). Para o ambiente no Google Cloud, com Cloud SQL, veja [gcp.md](gcp.md).
+(perfil `local`). Para o ambiente no Google Cloud, com Cloud Run e Cloud SQL, veja [gcp.md](gcp.md).
 
 ## 1. Pré-requisitos
 
@@ -112,7 +112,7 @@ comprovante da transferência pelo endereço do cabeçalho `Location`.
 1. No Postman: **Import** → selecione o arquivo da coleção.
 2. Desative a verificação do certificado autoassinado: **Settings → General → SSL certificate
    verification: OFF**.
-3. Na coleção, aba **Variables**, confira `base_url` (`https://localhost`, ou `https://IP_DA_VM` na GCP).
+3. Na coleção, aba **Variables**, confira `base_url` (`https://localhost`, ou o endereço do frontend no Cloud Run).
 4. Rode tudo com **Run collection**, ou uma requisição por vez, de cima para baixo.
 
 Os registros criam contas novas a cada execução, e o login guarda o JWT na variável `token`, que as rotas
@@ -223,7 +223,7 @@ java -jar conta-service/target/conta-service.jar
 # pagamento-service (Python 3.12)
 cd pagamento-service
 python -m venv .venv && . .venv/bin/activate      # Windows: .venv\Scripts\activate
-pip install -r requirements.txt
+pip install -r requirements.txt -r requirements-build.txt
 mkdir gerado
 python -m grpc_tools.protoc -I ../proto --python_out=gerado --grpc_python_out=gerado ../proto/conta.proto ../proto/pagamento.proto
 python -m pagamento.servidor
@@ -231,13 +231,14 @@ python -m pagamento.servidor
 # api-gateway
 cd api-gateway
 python -m venv .venv && . .venv/bin/activate
-pip install -r requirements.txt
+pip install -r requirements.txt -r requirements-build.txt
 mkdir gerado
 python -m grpc_tools.protoc -I ../proto --python_out=gerado --grpc_python_out=gerado ../proto/conta.proto ../proto/pagamento.proto
 uvicorn app.main:app --port 8000                  # lê o ../.env
 ```
 
-A pasta `gerado` está no `.gitignore`.
+A pasta `gerado` está no `.gitignore`. O `requirements-build.txt` traz o `grpcio-tools`, usado só para
+gerar os stubs; ele não entra nas imagens Docker finais.
 
 ## 9. Problemas comuns
 
@@ -253,5 +254,5 @@ A pasta `gerado` está no `.gitignore`.
 | `429 Too Many Requests` | Rate limit do nginx | Aguarde um minuto |
 | `postgres` reiniciando com aviso sobre `/var/lib/postgresql/data` | Volume criado por uma versão anterior (PostgreSQL 16) | `docker compose down -v` e suba de novo |
 | `Ports are not available ... 15432` ou `bind: ... forbidden by its access permissions` | Porta ocupada ou reservada pelo Windows (Hyper-V/WSL) | Troque `PORTA_BANCO_LOCAL` no `.env` (ex.: 25432). As faixas reservadas aparecem em `netsh interface ipv4 show excludedportrange protocol=tcp` |
-| DBeaver: `Connection refused` | Perfil `gcp` no `.env` ou contêiner `postgres` parado | Confira `COMPOSE_PROFILES=local` e `docker compose ps` |
+| DBeaver: `Connection refused` | `COMPOSE_PROFILES` diferente de `local` no `.env` ou contêiner `postgres` parado | Confira `COMPOSE_PROFILES=local` e `docker compose ps` |
 | Postman: `SSL Error: Self signed certificate` | Verificação SSL ligada | **Settings → General → SSL certificate verification: OFF** |

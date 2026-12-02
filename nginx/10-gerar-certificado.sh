@@ -16,7 +16,7 @@ fi
 mkdir -p "$PASTA"
 
 # O navegador compara o endereço acessado com o Subject Alternative Name:
-# IP para endereços IPv4 (ex.: IP público da VM), DNS para nomes.
+# IP para endereços IPv4 (ex.: 192.168.0.10), DNS para nomes.
 if echo "$NOME" | grep -Eq '^[0-9]+(\.[0-9]+){3}$'; then
     SAN="IP:$NOME"
 else

@@ -1,4 +1,5 @@
-# Imagem do nginx: proxy HTTPS na borda + arquivos do frontend.
+# Imagem do nginx para o Docker Compose: proxy HTTPS na borda + arquivos do frontend.
+# No Cloud Run é usada a nginx/Dockerfile.cloudrun, sem TLS no contêiner.
 # Contexto de build: raiz do repositório (usa nginx/ e frontend/).
 FROM nginx:1.27-alpine
 

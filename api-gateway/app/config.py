@@ -1,8 +1,9 @@
 """Configuração do gateway.
 
-Os valores vêm de variáveis de ambiente (no Docker, o docker-compose.yml as
-preenche a partir do .env). Nenhum segredo fica no código: sem JWT_SEGREDO
-válido, o gateway não inicia.
+Os valores vêm de variáveis de ambiente: no Docker Compose, o docker-compose.yml as
+preenche a partir do .env; no Cloud Run, são definidas no serviço (o JWT_SEGREDO vem
+do Secret Manager). Nenhum segredo fica no código: sem JWT_SEGREDO válido, o gateway
+não inicia.
 """
 
 from functools import lru_cache
@@ -24,11 +25,16 @@ class Configuracoes(BaseSettings):
     # Exemplo: https://localhost,https://34.123.45.67
     cors_origens: str = "https://localhost"
 
-    # Endereços dos microsserviços gRPC na rede interna.
+    # Endereços dos microsserviços gRPC. No Docker Compose são os nomes dos serviços na
+    # rede interna; no Cloud Run, o host <servico>-<id>.run.app e a porta 443.
     contas_host: str = "localhost"
     contas_porta: int = 9091
     pagamentos_host: str = "localhost"
     pagamentos_porta: int = 9090
+    # Cloud Run: os canais usam TLS e enviam um token de identidade do IAM, exigido
+    # pelos serviços gRPC (ver identidade_gcp.py). No Docker Compose ficam desligados.
+    grpc_tls: bool = False
+    grpc_autenticacao_iam: bool = False
     # Prazo de cada chamada gRPC. O pagamento-service recebe esse prazo e distribui nele
     # as tentativas de chamada ao conta-service (até 4, de no máximo 3 s cada), parando
     # antes do fim para que o gateway receba a resposta em vez de desistir antes.

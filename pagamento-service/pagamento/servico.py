@@ -1,7 +1,9 @@
 """Implementação do PagamentoService definido em proto/pagamento.proto."""
 
+import dataclasses
 import functools
 import uuid
+from datetime import datetime, timedelta, timezone
 
 import grpc
 import psycopg
@@ -16,6 +18,18 @@ from .repositorio import TransacaoRegistrada, TransacaoRepositorio
 
 LIMITE_PADRAO = 20
 LIMITE_MAXIMO = 100
+
+# Erros do conta-service depois dos quais não se sabe se a operação foi gravada: a
+# chamada pode ter sido efetivada e só a resposta não ter chegado. Nesses casos a
+# transação fica PENDENTE até a conciliação. Os demais códigos (ex.: ABORTED,
+# INVALID_ARGUMENT) só são devolvidos quando nada foi gravado, e viram FALHA na hora.
+DESFECHO_DESCONHECIDO = (
+    grpc.StatusCode.UNAVAILABLE,
+    grpc.StatusCode.DEADLINE_EXCEEDED,
+    grpc.StatusCode.CANCELLED,
+    grpc.StatusCode.INTERNAL,
+    grpc.StatusCode.UNKNOWN,
+)
 
 
 def _tratar_erro_banco(metodo):
@@ -43,9 +57,11 @@ class PagamentoServiceImpl(pagamento_pb2_grpc.PagamentoServiceServicer):
     """Recebe as solicitações do api-gateway, registra cada transação e delega a
     validação e a movimentação dos saldos ao conta-service (Java)."""
 
-    def __init__(self, repositorio: TransacaoRepositorio, contas: ClienteContasGrpc):
+    def __init__(self, repositorio: TransacaoRepositorio, contas: ClienteContasGrpc,
+                 conciliacao_segundos: float = 30.0):
         self._repositorio = repositorio
         self._contas = contas
+        self._idade_para_conciliar = timedelta(seconds=conciliacao_segundos)
 
     @_tratar_erro_banco
     def ProcessarTransacao(self, request, context):
@@ -108,7 +124,7 @@ class PagamentoServiceImpl(pagamento_pb2_grpc.PagamentoServiceServicer):
         limite = request.limite or LIMITE_PADRAO
         limite = max(1, min(limite, LIMITE_MAXIMO))
 
-        transacoes = self._repositorio.listar(request.conta, limite)
+        transacoes = self._conciliar(self._repositorio.listar(request.conta, limite))
         print(f"Extrato consultado: conta={request.conta}, itens={len(transacoes)}")
         return pagamento_pb2.ListarTransacoesResponse(transacoes=[_para_mensagem(t) for t in transacoes])
 
@@ -126,22 +142,60 @@ class PagamentoServiceImpl(pagamento_pb2_grpc.PagamentoServiceServicer):
             # A mesma resposta para id inexistente e para transação de outra conta: não revela
             # a terceiros que o identificador existe.
             context.abort(grpc.StatusCode.NOT_FOUND, "Transação não encontrada.")
+        transacao = self._conciliar([transacao])[0]
         print(f"Transação consultada: id={transacao_id}, conta={request.conta}")
         return _para_mensagem(transacao)
 
+    def _conciliar(self, transacoes: list[TransacaoRegistrada]) -> list[TransacaoRegistrada]:
+        """Define o desfecho das transações que ficaram PENDENTE sem resposta.
+
+        Para cada uma, pergunta ao conta-service se a chave de idempotência (o id da
+        transação) está gravada: se estiver, o dinheiro foi movido e ela vira APROVADA;
+        se não, nada foi movido e ela vira FALHA. Assim o histórico nunca diverge dos
+        saldos, mesmo que o conta-service tenha caído logo depois de gravar.
+
+        Roda dentro das leituras (extrato e comprovante) em vez de numa thread de fundo
+        porque, no Cloud Run, o contêiner só tem CPU garantida enquanto atende uma
+        requisição. Só são conferidas transações mais antigas que o prazo máximo de uma
+        operação, para nunca decidir sobre uma chamada ainda em andamento.
+        """
+        limite = datetime.now(timezone.utc) - self._idade_para_conciliar
+        resultado = list(transacoes)
+        for indice, transacao in enumerate(resultado):
+            if transacao.status != "PENDENTE" or transacao.criada_em > limite:
+                continue
+            try:
+                resposta = self._contas.consultar_movimentacao(str(transacao.id))
+            except grpc.RpcError as erro:
+                # conta-service ainda fora do ar: continuam PENDENTE; fica para a próxima leitura.
+                print(f"Conciliação adiada: serviço de contas respondeu {erro.code().name}.")
+                break
+            if resposta.efetivada:
+                status, mensagem = "APROVADA", "Efetivada; confirmada na conciliação com o serviço de contas."
+            else:
+                status, mensagem = "FALHA", "Não efetivada; conferida na conciliação com o serviço de contas."
+            self._repositorio.concluir_pendente(transacao.id, status, mensagem)
+            print(f"Conciliação: transação {transacao.id} {status}.")
+            resultado[indice] = dataclasses.replace(transacao, status=status, mensagem=mensagem)
+        return resultado
+
     def _registrar_falha(self, transacao_id, erro: grpc.RpcError, context) -> None:
-        """Marca a transação como FALHA e repassa ao chamador o status gRPC recebido.
+        """Registra o erro do conta-service e repassa ao chamador o status gRPC recebido.
 
         Chega aqui quando o conta-service devolveu um erro ou quando as novas tentativas
         (feitas pelo ClienteContasGrpc com a mesma chave de idempotência) se esgotaram
-        sem resposta.
+        sem resposta. Se o desfecho é desconhecido, a transação continua PENDENTE e é
+        resolvida depois por _conciliar; marcar FALHA aqui poderia contradizer um
+        dinheiro que já foi movido.
         """
-        if erro.code() in (grpc.StatusCode.UNAVAILABLE, grpc.StatusCode.DEADLINE_EXCEEDED):
-            mensagem = "Sem resposta do serviço de contas após novas tentativas; transação não confirmada."
+        if erro.code() in DESFECHO_DESCONHECIDO:
+            status = "PENDENTE"
+            mensagem = "Sem confirmação do serviço de contas; o resultado será conferido automaticamente."
         else:
+            status = "FALHA"
             mensagem = erro.details() or "Falha ao chamar o serviço de contas."
-        self._repositorio.atualizar_status(transacao_id, "FALHA", mensagem)
-        print(f"Transação {transacao_id} FALHA: {erro.code().name} - {erro.details()}")
+        self._repositorio.atualizar_status(transacao_id, status, mensagem)
+        print(f"Transação {transacao_id} {status}: {erro.code().name} - {erro.details()}")
         # abort() lança uma exceção e encerra o RPC com o mesmo código (ex.: UNAVAILABLE).
         context.abort(erro.code(), mensagem)
 

@@ -14,6 +14,8 @@ import grpc
 import conta_pb2
 import conta_pb2_grpc
 
+from .identidade_gcp import credenciais_do_canal
+
 # Cada operação é tentada até 4 vezes. Como toda chamada leva a chave de idempotência,
 # repetir é seguro: se a tentativa anterior chegou a ser efetivada e só a resposta se
 # perdeu, o conta-service reconhece a chave e devolve o resultado já gravado.
@@ -27,16 +29,25 @@ ESPERA_INICIAL_SEGUNDOS = 0.5
 # Folga para o pagamento-service ainda gravar o resultado e responder ao gateway
 # antes de o prazo da chamada original acabar.
 MARGEM_SEGUNDOS = 0.5
+# Prazo da consulta de conciliação. É curto porque ela roda dentro de uma leitura do
+# extrato: se o conta-service não responder, a transação continua PENDENTE e a
+# conferência fica para a próxima leitura.
+TIMEOUT_CONCILIACAO_SEGUNDOS = 2.0
 # Só falhas de comunicação são repetidas: nelas não se sabe se o conta-service recebeu
 # ou concluiu a operação. Erros de negócio ou de validação teriam a mesma resposta.
 CODIGOS_REPETIVEIS = (grpc.StatusCode.UNAVAILABLE, grpc.StatusCode.DEADLINE_EXCEEDED)
 
 
 class ClienteContasGrpc:
-    def __init__(self, host: str, porta: int):
+    def __init__(self, host: str, porta: int, tls: bool = False, autenticar_iam: bool = False):
         # O canal mantém a conexão HTTP/2 com o conta-service e é reaproveitado
         # por todas as chamadas.
-        self._canal = grpc.insecure_channel(f"{host}:{porta}")
+        if tls:
+            # Cloud Run: TLS na porta 443 e, se configurado, token de identidade do IAM.
+            self._canal = grpc.secure_channel(f"{host}:{porta}", credenciais_do_canal(host, autenticar_iam))
+        else:
+            # Docker Compose: rede interna, sem TLS.
+            self._canal = grpc.insecure_channel(f"{host}:{porta}")
         self._stub = conta_pb2_grpc.ContaServiceStub(self._canal)
 
     def transferir(
@@ -64,6 +75,11 @@ class ClienteContasGrpc:
     ) -> conta_pb2.DepositarResponse:
         request = conta_pb2.DepositarRequest(conta=conta, valor_centavos=valor_centavos, chave_idempotencia=chave)
         return self._chamar(self._stub.Depositar, request, chave, tempo_restante)
+
+    def consultar_movimentacao(self, chave: str) -> conta_pb2.ConsultarMovimentacaoResponse:
+        """Pergunta ao conta-service se a operação com esta chave foi efetivada (conciliação)."""
+        request = conta_pb2.ConsultarMovimentacaoRequest(chave_idempotencia=chave)
+        return self._stub.ConsultarMovimentacao(request, timeout=TIMEOUT_CONCILIACAO_SEGUNDOS)
 
     def _chamar(self, metodo, request, chave: str, tempo_restante: Callable[[], float | None]):
         """Chama o conta-service, repetindo a mesma requisição quando não há resposta.

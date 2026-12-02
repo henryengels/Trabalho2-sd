@@ -45,7 +45,7 @@ message ProcessarTransacaoRequest {
 // Mensagem devolvida após processar uma transferência ou um depósito.
 message ProcessarTransacaoResponse {
   string transacao_id = 1;
-  // APROVADA, RECUSADA ou FALHA.
+  // APROVADA ou RECUSADA. (Sem confirmação do ContaService, o RPC termina com erro.)
   string status = 2;
   string mensagem = 3;
   // Para depósito, é o saldo da própria conta creditada.

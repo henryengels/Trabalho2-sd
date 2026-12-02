@@ -1,17 +1,19 @@
-# Fintech SD — API Gateway, microsserviços gRPC e PostgreSQL
+# Fintech SD — API Gateway, microsserviços gRPC e PostgreSQL no Cloud Run
 
-Trabalho 2 de Sistemas Distribuídos. É a evolução da fintech de pagamentos do
+Fintech de pagamentos da disciplina de Sistemas Distribuídos. É a evolução do
 [Trabalho 1](https://github.com/henryengels/Trabalho1-sd), que tinha dois serviços Java com gRPC, saldos
-em memória e um cliente de terminal. Agora o sistema tem:
+em memória e um cliente de terminal. Agora o sistema roda em contêineres, em serviços gerenciados do
+Google Cloud (**Cloud Run** e **Cloud SQL**), sem nenhuma máquina virtual:
 
-- **Frontend web** (HTML, CSS e JavaScript) servido por **nginx com HTTPS**.
+- **Frontend web** (HTML, CSS e JavaScript) servido por **nginx**, com HTTPS.
 - **API Gateway em FastAPI**: ponto único de entrada, com autenticação **JWT**, validação **Pydantic** e
   **CORS** restrito. Ele traduz JSON em chamadas **gRPC/Protobuf**.
 - **Dois microsserviços gRPC em linguagens diferentes**, falando entre si pelos mesmos contratos `.proto`:
   - `conta-service` em **Java 21**: contas, credenciais e saldos.
   - `pagamento-service` em **Python 3.12**: registro e histórico das transações.
-- **PostgreSQL 18** como banco real, com um banco por microsserviço. Em produção é o **Cloud SQL**
-  (Google Cloud), acessado pelo Cloud SQL Auth Proxy.
+- **PostgreSQL 18** como banco real, com um banco por microsserviço, no **Cloud SQL**.
+- **Tolerância a falhas**: novas tentativas automáticas, chave de idempotência nas movimentações e
+  degradação do extrato quando o serviço de pagamentos cai.
 
 **Equipe:** Henry Engels de Aguiar, Paulo Francisco Oliveira Teles e Matheus Santana de Moura.
 
@@ -21,21 +23,26 @@ Repositório: <https://github.com/henryengels/Trabalho2-sd> · Apresentação: [
 
 ![Arquitetura de microsserviços](docs/arquitetura.png)
 
-| Componente          | Tecnologia                                   | Porta (interna) | Responsabilidade                                                              |
-|---------------------|----------------------------------------------|-----------------|-------------------------------------------------------------------------------|
-| `frontend`          | HTML, CSS, JavaScript                        | —               | Telas de login, cadastro, saldo, depósito, transferência e extrato            |
-| `nginx`             | nginx 1.27                                   | **80, 443**     | HTTPS, cabeçalhos de segurança, rate limit, arquivos do frontend, proxy de `/api` |
-| `api-gateway`       | Python 3.12, FastAPI, PyJWT, grpcio (aio)    | 8000            | Valida, autentica, traduz JSON ↔ Protobuf e orquestra os serviços             |
-| `conta-service`     | Java 21, grpc-java, JDBC, HikariCP, BCrypt   | 9091            | Dono das contas: cadastro, login, saldo, transferência e depósito             |
-| `pagamento-service` | Python 3.12, grpcio, psycopg 3               | 9090            | Dono das transações: registra, delega ao conta-service e lista o extrato      |
-| `cloud-sql-proxy`   | Cloud SQL Auth Proxy 2.14                    | 5432            | Túnel TLS autenticado por IAM até o Cloud SQL (perfil `gcp`)                  |
-| `postgres`          | PostgreSQL 18                                | 5432            | Servidor em contêiner para desenvolvimento (perfil `local`)                   |
-| `preparar-banco`    | psql (tarefa única)                          | —               | Cria os bancos e usuários de cada microsserviço antes de eles iniciarem       |
+| Componente          | Tecnologia                                   | Onde roda (produção)            | Responsabilidade                                                              |
+|---------------------|----------------------------------------------|---------------------------------|-------------------------------------------------------------------------------|
+| `frontend`          | HTML, CSS, JavaScript, nginx 1.27            | Cloud Run, HTTPS público        | Telas de login, cadastro, saldo, depósito, transferência e extrato; cabeçalhos de segurança, rate limit e proxy de `/api` |
+| `api-gateway`       | Python 3.12, FastAPI, PyJWT, grpcio (aio)    | Cloud Run, HTTPS público        | Valida, autentica, traduz JSON ↔ Protobuf e orquestra os serviços             |
+| `conta-service`     | Java 21, grpc-java, JDBC, HikariCP, BCrypt   | Cloud Run, gRPC com token IAM   | Dono das contas: cadastro, login, saldo, transferência e depósito             |
+| `pagamento-service` | Python 3.12, grpcio, psycopg 3               | Cloud Run, gRPC com token IAM   | Dono das transações: registra, delega ao conta-service e lista o extrato      |
+| banco de dados      | PostgreSQL 18                                | Cloud SQL                       | Bancos `fintech_contas` e `fintech_pagamentos`, um por microsserviço          |
 
-Somente o nginx publica portas para a rede. O gateway, os serviços gRPC e o banco ficam na rede interna
-do Docker Compose, então o navegador só alcança os microsserviços passando pelo gateway. No perfil
-`local`, o PostgreSQL também fica acessível em `127.0.0.1:15432` (apenas na própria máquina), para
-ferramentas como o DBeaver.
+Serviços gerenciados de apoio: **Artifact Registry** (imagens Docker), **Cloud Build** (build das
+imagens), **Secret Manager** (segredo JWT e senhas do banco) e **Cloud Logging** (logs dos quatro
+serviços).
+
+No Cloud Run cada serviço tem um endereço `https://<serviço>-<id>.run.app`, com certificado emitido e
+renovado pelo Google. O frontend e o gateway são públicos. Os dois serviços gRPC só aceitam chamadas que
+tragam um token de identidade da conta de serviço do sistema, então o navegador só alcança os
+microsserviços passando pelo gateway.
+
+Para desenvolvimento, o mesmo sistema sobe na própria máquina com Docker Compose: um nginx com
+certificado autoassinado na borda, os três serviços na rede interna e o PostgreSQL 18 em contêiner
+(acessível em `127.0.0.1:15432` para ferramentas como o DBeaver).
 
 ![Painel do frontend](docs/img/tela-painel.png)
 
@@ -43,7 +50,8 @@ ferramentas como o DBeaver.
 
 1. O frontend envia `POST /api/transacoes/transferencia` com `{"conta_destino": "bruno", "valor": 150.50}`
    e o cabeçalho `Authorization: Bearer <token>`.
-2. O nginx termina o TLS e encaminha a requisição ao gateway.
+2. O serviço `frontend` (nginx) encaminha a requisição ao gateway. O TLS é terminado pelo Cloud Run
+   (no Docker Compose, pelo próprio nginx).
 3. O middleware JWT do gateway valida assinatura, emissor e expiração. Sem token válido, responde **401**
    ali mesmo.
 4. O Pydantic valida o corpo: campos obrigatórios, formato da conta, valor positivo com até 2 casas e
@@ -127,6 +135,7 @@ nenhuma camada extra.
 |                               | `ConsultarSaldo`     | gateway                           |
 |                               | `Transferir`         | pagamento-service                 |
 |                               | `Depositar`          | pagamento-service                 |
+|                               | `ConsultarMovimentacao` | pagamento-service (conciliação) |
 | `PagamentoService` (Python)   | `ProcessarTransacao` | gateway                           |
 |                               | `RealizarDeposito`   | gateway                           |
 |                               | `ListarTransacoes`   | gateway                           |
@@ -193,10 +202,54 @@ chamada às cegas também não serviria, porque debitaria a conta duas vezes.
   se perdeu, a segunda recebe o resultado gravado e a transação é registrada como `APROVADA`.
 - Recusas (saldo insuficiente, conta inexistente) não gravam chave, porque nada foi movido.
 
+### Conciliação
+
+Se as tentativas se esgotam sem resposta, o `pagamento-service` não sabe se o `conta-service` gravou a
+operação antes de cair. Marcar `FALHA` nesse momento poderia contradizer um dinheiro já movido. Por isso:
+
+- A transação continua `PENDENTE` e o cliente recebe 503.
+- Na próxima leitura do extrato ou do comprovante, o `pagamento-service` chama
+  `ContaService.ConsultarMovimentacao` com a chave de cada transação `PENDENTE` com mais de 30 s. Se a
+  chave está em `conta.movimentacoes`, a transação vira `APROVADA`; se não está, vira `FALHA`.
+- Se o `conta-service` ainda estiver fora do ar, a transação segue `PENDENTE` até a leitura seguinte.
+
+Os 30 s são maiores que o prazo máximo de uma operação (10 s), então a conferência nunca decide sobre uma
+chamada ainda em andamento. Ela roda dentro das leituras, e não numa thread de fundo, porque no Cloud Run
+o contêiner só tem CPU garantida enquanto atende uma requisição.
+
+## Tolerância a falhas
+
+| Falha                                                        | O que o sistema faz                                                                 | Resultado para o usuário |
+|--------------------------------------------------------------|--------------------------------------------------------------------------------------|--------------------------|
+| `conta-service` grava a operação e a resposta se perde       | O `pagamento-service` repete a chamada com a mesma chave de idempotência; o `conta-service` devolve o resultado gravado | 201, dinheiro movido uma única vez |
+| `conta-service` fora do ar por pouco tempo (troca de instância) | Até 4 tentativas com espera crescente (0,5 s, 1 s, 2 s), dentro do prazo de 10 s   | 201, com alguns segundos de atraso |
+| `conta-service` fora do ar por mais tempo                    | Tentativas se esgotam; a transação fica `PENDENTE` e é resolvida pela conciliação quando o serviço volta: `APROVADA` se o dinheiro foi movido, `FALHA` se não | 503; o extrato mostra `PENDENTE` e depois o desfecho real |
+| `pagamento-service` fora do ar, numa consulta                | O gateway repete leituras (política de retry do canal gRPC, até 4 tentativas). No extrato, se ainda assim falhar, devolve o saldo com `historico_disponivel: false` | Painel mostra o saldo e avisa que o histórico está indisponível |
+| `pagamento-service` fora do ar, num depósito ou transferência | O gateway não repete (cada chamada registraria uma transação nova)                  | 503; nada é gravado      |
+| Banco lento ou conta bloqueada                               | `lock_timeout` de 2 s e `statement_timeout` de 5 s; rollback                         | 409 "tente novamente"    |
+| Instância do Cloud Run encerrada                             | O serviço trata `SIGTERM`, termina as chamadas em andamento e fecha o pool; o Cloud Run sobe outra instância | Transparente             |
+
+Para demonstrar as falhas sem derrubar nada à mão, os dois microsserviços aceitam a variável de ambiente
+`SIMULAR_FALHA`, que pode ser trocada no painel do Cloud Run:
+
+| Serviço             | Valor             | Efeito                                                                              |
+|---------------------|-------------------|--------------------------------------------------------------------------------------|
+| `conta-service`     | `perder-resposta` | Grava a transferência ou o depósito e responde `UNAVAILABLE` na primeira tentativa   |
+| `conta-service`     | `indisponivel`    | Responde `UNAVAILABLE` a todas as chamadas                                           |
+| `pagamento-service` | `indisponivel`    | Responde `UNAVAILABLE` a todas as chamadas                                           |
+
+O roteiro da demonstração, com os comandos e o que aparece no Cloud Logging, está em
+[docs/gcp.md](docs/gcp.md). No Docker Compose, as variáveis equivalentes são `SIMULAR_FALHA_CONTAS` e
+`SIMULAR_FALHA_PAGAMENTOS` no `.env`.
+
 ## Segurança
 
-- **HTTPS no nginx**: TLS 1.2/1.3, redirecionamento 80 → 443 e certificado gerado na inicialização para o
-  IP ou domínio configurado (pode ser substituído por um certificado de autoridade certificadora).
+- **HTTPS**: no Cloud Run, o certificado de `*.run.app` é emitido e renovado pelo Google, e `http://` é
+  redirecionado para `https://`. No Docker Compose, o nginx usa TLS 1.2/1.3 com um certificado
+  autoassinado gerado na inicialização.
+- **Serviços gRPC fechados**: `conta-service` e `pagamento-service` são implantados com
+  `--no-allow-unauthenticated`. Só a conta de serviço do sistema tem o papel *Cloud Run Invoker*, e cada
+  chamada leva um token de identidade obtido no servidor de metadados (nenhuma chave em arquivo).
 - **Cabeçalhos**: HSTS, `Content-Security-Policy` (somente a própria origem), `X-Frame-Options: DENY`,
   `X-Content-Type-Options`, `Referrer-Policy`.
 - **Rate limit** no nginx (30 requisições/min por IP em `/api/auth/`) e limite de 16 KB no corpo.
@@ -207,33 +260,40 @@ chamada às cegas também não serviria, porque debitaria a conta duas vezes.
 - **Validação Pydantic** com `extra="forbid"`, padrões de formato e limites de tamanho e valor. Os serviços
   revalidam as entradas (defesa em profundidade).
 - **CORS** restrito às origens listadas em `CORS_ORIGENS`, sem curinga.
-- **Segredos** (`JWT_SEGREDO` e senhas do banco) apenas no `.env`, que está no `.gitignore` e no `.dockerignore`.
-  O gateway recusa iniciar sem um segredo JWT de pelo menos 32 caracteres.
+- **Segredos** (`JWT_SEGREDO` e senhas do banco) no **Secret Manager**, entregues aos serviços do Cloud
+  Run como variáveis de ambiente. No Docker Compose ficam no `.env`, que está no `.gitignore`, no
+  `.dockerignore` e no `.gcloudignore`. O gateway recusa iniciar sem um segredo JWT de pelo menos 32
+  caracteres.
 - **Senhas** guardadas com BCrypt. O login responde no mesmo tempo para conta inexistente e para senha
   errada.
 - **Banco por serviço**: cada microsserviço usa um usuário sem privilégios de administrador que só tem
   acesso ao próprio banco.
 - **SQL parametrizado** em Java (`PreparedStatement`) e Python (`%s` do psycopg).
-- **Rede interna**: só 80/443 são publicados para a rede. No perfil `local`, o PostgreSQL fica em
-  `127.0.0.1`, inacessível a outros computadores. O banco no Google Cloud é acessado pelo Cloud SQL Auth
-  Proxy (TLS + IAM), sem IP liberado na instância.
-- **Contêineres sem root** (gateway, serviços Java e Python).
+- **Acesso ao banco**: o Cloud SQL não tem nenhum IP liberado. O `conta-service` conecta pelo conector
+  do Cloud SQL para JDBC e o `pagamento-service` pelo socket que o Cloud Run monta em `/cloudsql`; nos
+  dois casos a conexão é cifrada e autorizada pelo IAM (papel *Cloud SQL Client*). No Docker Compose, o
+  PostgreSQL fica em `127.0.0.1`, inacessível a outros computadores.
+- **Contêineres sem root** (gateway, serviços Java e Python) e imagens *multi-stage*: compiladores, Maven
+  e `grpcio-tools` ficam no estágio de build e não chegam à imagem final.
 
 ## Estrutura do repositório
 
 ```text
 proto/                    contratos gRPC (conta.proto, pagamento.proto)
 contratos-grpc/           módulo Maven que gera as classes Java dos contratos
-conta-service/            microsserviço Java (gRPC + JDBC) e Dockerfile
-pagamento-service/        microsserviço Python (gRPC + psycopg) e Dockerfile
+conta-service/            microsserviço Java (gRPC + JDBC), schema.sql e Dockerfile
+pagamento-service/        microsserviço Python (gRPC + psycopg), schema.sql e Dockerfile
 api-gateway/              API Gateway FastAPI e Dockerfile
 banco/                    script que cria os bancos e usuários de cada microsserviço
 frontend/                 interface web (index.html, estilos.css, app.js)
-nginx/                    configuração do proxy HTTPS, snippets e geração do certificado
+nginx/                    Dockerfile.cloudrun e cloudrun.conf.template (frontend no Cloud Run);
+                          Dockerfile, nginx.conf e certificado autoassinado (Docker Compose)
+cloudbuild.yaml           build das quatro imagens e publicação no Artifact Registry
+scripts/implantar-cloud-run.sh   segredos, banco, build e implantação no Cloud Run
 scripts/testar-api.sh     teste de ponta a ponta da API (status HTTP esperados)
 docs/                     guias de execução, diagrama, apresentação e coleção do Postman
-docker-compose.yml        orquestração dos contêineres (perfis local e gcp)
-.env.example              modelo das variáveis de ambiente e segredos
+docker-compose.yml        ambiente de desenvolvimento local
+.env.example              modelo das variáveis de ambiente e segredos (Docker Compose)
 pom.xml, mvnw             build Maven da parte Java
 ```
 
@@ -251,16 +311,25 @@ docker compose up -d --build
 Abra <https://localhost> e aceite o aviso do certificado autoassinado. O passo a passo completo, com
 consultas ao banco e solução de problemas, está em [docs/guia-execucao.md](docs/guia-execucao.md).
 
-### No Google Cloud (Cloud SQL + VM)
+### No Google Cloud (Cloud Run + Cloud SQL)
 
-Resumo: criar a instância Cloud SQL PostgreSQL 18, dar o papel *Cloud SQL Client* à service account da
-VM, criar a VM com Docker, preencher o `.env` com `COMPOSE_PROFILES=gcp` e subir com
-`docker compose up -d --build`. Os bancos e usuários são criados automaticamente pelo `preparar-banco`. Os comandos completos estão em [docs/gcp.md](docs/gcp.md).
+No Cloud Shell, com a instância do Cloud SQL criada:
+
+```bash
+git clone https://github.com/henryengels/Trabalho2-sd.git && cd Trabalho2-sd
+gcloud config set project ID_DO_PROJETO
+bash scripts/implantar-cloud-run.sh
+```
+
+O script cria os bancos e usuários, guarda os segredos no Secret Manager, constrói as quatro imagens
+com o Cloud Build, publica no Artifact Registry, implanta os quatro serviços no Cloud Run e mostra os
+endereços HTTPS. O passo a passo, as variáveis de cada serviço, os logs e a demonstração de falhas
+estão em [docs/gcp.md](docs/gcp.md).
 
 ### Teste de ponta a ponta
 
 ```bash
-bash scripts/testar-api.sh https://localhost     # ou https://IP_DA_VM
+bash scripts/testar-api.sh https://localhost     # ou o endereço do frontend no Cloud Run
 ```
 
 O script cria contas novas e faz 26 verificações: 401 sem token, 400 para dados inválidos e JSON
@@ -273,11 +342,14 @@ O passo a passo está na seção 5 de [docs/guia-execucao.md](docs/guia-execucao
 
 ## Limitações conhecidas
 
-- O certificado HTTPS é autoassinado. Com um domínio próprio, basta montar um certificado válido em
-  `/etc/nginx/certs` (ver [docs/gcp.md](docs/gcp.md)).
-- O tráfego gRPC interno não usa TLS porque fica restrito à rede privada do Docker na VM.
-- Se o conta-service ficar fora do ar por mais tempo que as 4 tentativas, a transação é registrada como
-  `FALHA` e o cliente recebe 503. Não há uma rotina de conciliação que consulte o conta-service depois
-  para confirmar o desfecho dessas transações.
+- Os serviços gRPC têm endereço público no Cloud Run, protegido por token do IAM. Uma alternativa mais
+  fechada é o ingresso interno com rede VPC, que não foi configurada.
+- O gateway não repete depósitos e transferências quando o `pagamento-service` não responde, porque a
+  chave de idempotência só existe entre o `pagamento-service` e o `conta-service`. O cliente recebe 503 e
+  confere o extrato antes de tentar de novo.
+- O limite de requisições do nginx é contado por instância do serviço `frontend`.
+- A conciliação acontece quando alguém lê o extrato ou o comprovante. Uma transação `PENDENTE` de uma
+  conta que ninguém consulta permanece assim até a próxima leitura (os saldos estão sempre corretos; só o
+  status do histórico espera).
 - O JWT não tem renovação (refresh token) nem lista de revogação: o usuário entra de novo quando o token
   expira (30 minutos por padrão).

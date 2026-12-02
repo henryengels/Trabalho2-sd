@@ -1,0 +1,21 @@
+# Imagem do frontend para o Cloud Run: nginx servindo os arquivos estáticos e
+# encaminhando /api/ ao API Gateway. Contexto de build: raiz do repositório.
+#
+# Difere de nginx/Dockerfile (usado no Docker Compose) por não terminar TLS: no Cloud
+# Run o HTTPS é da plataforma, então não há openssl nem certificado na imagem.
+FROM nginx:1.27-alpine
+
+# PORT: o Cloud Run informa a porta por esta variável; o valor abaixo vale fora dele.
+# NGINX_ENTRYPOINT_LOCAL_RESOLVERS: faz a imagem oficial preencher NGINX_LOCAL_RESOLVERS
+# com os servidores DNS do contêiner, usados em cloudrun.conf.template.
+ENV PORT=8080 \
+    NGINX_ENTRYPOINT_LOCAL_RESOLVERS=1
+
+RUN rm -rf /usr/share/nginx/html/* /etc/nginx/conf.d/default.conf
+# Tudo o que está em /etc/nginx/templates/*.template tem as variáveis de ambiente
+# substituídas na inicialização e vai para /etc/nginx/conf.d/.
+COPY nginx/cloudrun.conf.template /etc/nginx/templates/default.conf.template
+COPY nginx/snippets/cabecalhos-seguranca.conf /etc/nginx/snippets/cabecalhos-seguranca.conf
+COPY frontend /usr/share/nginx/html
+
+EXPOSE 8080

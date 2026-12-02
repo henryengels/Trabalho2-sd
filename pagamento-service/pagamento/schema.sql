@@ -10,7 +10,8 @@ CREATE TABLE IF NOT EXISTS pagamento.transacoes (
     conta_origem   VARCHAR(30),
     conta_destino  VARCHAR(30)  NOT NULL,
     valor_centavos BIGINT       NOT NULL CHECK (valor_centavos > 0),
-    -- PENDENTE enquanto o conta-service processa; depois APROVADA, RECUSADA ou FALHA.
+    -- PENDENTE enquanto o conta-service processa ou enquanto o desfecho não foi confirmado
+    -- (resolvido pela conciliação); depois APROVADA, RECUSADA ou FALHA.
     status         VARCHAR(10)  NOT NULL CHECK (status IN ('PENDENTE', 'APROVADA', 'RECUSADA', 'FALHA')),
     mensagem       VARCHAR(200) NOT NULL DEFAULT '',
     criada_em      TIMESTAMPTZ  NOT NULL DEFAULT now(),

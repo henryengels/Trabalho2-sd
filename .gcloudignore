@@ -1,0 +1,14 @@
+# Arquivos que não são enviados ao Cloud Build em "gcloud builds submit".
+# O .env guarda segredos e nunca deve sair da máquina.
+.env
+.git
+.gitignore
+.gcloudignore
+.idea/
+.vscode/
+docs/
+**/target/
+**/__pycache__/
+**/gerado/
+**/.venv/
+nginx/certs/

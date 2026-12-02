@@ -1,0 +1,49 @@
+# Cloud Build: constrói as quatro imagens e publica no Artifact Registry.
+#
+# Uso (o scripts/implantar-cloud-run.sh já faz esta chamada):
+#   gcloud builds submit --config cloudbuild.yaml \
+#     --substitutions=_REPOSITORIO=us-central1-docker.pkg.dev/PROJETO/fintech,_TAG=v1
+#
+# Todas as imagens usam a raiz do repositório como contexto de build, porque os
+# Dockerfiles leem proto/ (contratos gRPC) e, no caso do frontend, nginx/ e frontend/.
+# waitFor: ['-'] faz os quatro builds rodarem em paralelo.
+substitutions:
+  _REPOSITORIO: us-central1-docker.pkg.dev/${PROJECT_ID}/fintech
+  _TAG: latest
+
+steps:
+  - id: conta-service
+    name: gcr.io/cloud-builders/docker
+    waitFor: ['-']
+    # BuildKit: necessário para o cache do Maven (RUN --mount=type=cache) do Dockerfile.
+    env: ['DOCKER_BUILDKIT=1']
+    args: ['build', '-f', 'conta-service/Dockerfile', '-t', '${_REPOSITORIO}/conta-service:${_TAG}', '.']
+
+  - id: pagamento-service
+    name: gcr.io/cloud-builders/docker
+    waitFor: ['-']
+    env: ['DOCKER_BUILDKIT=1']
+    args: ['build', '-f', 'pagamento-service/Dockerfile', '-t', '${_REPOSITORIO}/pagamento-service:${_TAG}', '.']
+
+  - id: api-gateway
+    name: gcr.io/cloud-builders/docker
+    waitFor: ['-']
+    env: ['DOCKER_BUILDKIT=1']
+    args: ['build', '-f', 'api-gateway/Dockerfile', '-t', '${_REPOSITORIO}/api-gateway:${_TAG}', '.']
+
+  - id: frontend
+    name: gcr.io/cloud-builders/docker
+    waitFor: ['-']
+    env: ['DOCKER_BUILDKIT=1']
+    args: ['build', '-f', 'nginx/Dockerfile.cloudrun', '-t', '${_REPOSITORIO}/frontend:${_TAG}', '.']
+
+# Publicadas no Artifact Registry ao fim do build.
+images:
+  - '${_REPOSITORIO}/conta-service:${_TAG}'
+  - '${_REPOSITORIO}/pagamento-service:${_TAG}'
+  - '${_REPOSITORIO}/api-gateway:${_TAG}'
+  - '${_REPOSITORIO}/frontend:${_TAG}'
+
+options:
+  dynamicSubstitutions: true
+timeout: 1200s

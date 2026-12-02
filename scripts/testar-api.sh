@@ -5,10 +5,10 @@
 # duplicada e 400 para transação recusada. Confere também o cabeçalho Location.
 #
 # Uso:  bash scripts/testar-api.sh                     (padrão: https://localhost)
-#       bash scripts/testar-api.sh https://34.123.45.67
+#       bash scripts/testar-api.sh https://frontend-xxxxx.run.app
 #
-# Requer apenas bash e curl (Git Bash no Windows, ou o terminal da VM).
-# -k aceita o certificado autoassinado gerado pelo nginx.
+# Requer apenas bash e curl (Git Bash no Windows, ou o Cloud Shell).
+# -k aceita o certificado autoassinado gerado pelo nginx no Docker Compose.
 set -u
 
 BASE="${1:-https://localhost}"

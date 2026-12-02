@@ -1,7 +1,9 @@
 """Consulta de saldo e extrato da conta autenticada."""
 
 import asyncio
+import logging
 
+import grpc
 from fastapi import APIRouter, Depends, HTTPException, Query
 
 import conta_pb2
@@ -12,6 +14,10 @@ from ..esquemas import ContaSaida, ErroSaida, ExtratoSaida, TransacaoSaida
 from ..seguranca import Usuario, usuario_atual
 
 router = APIRouter(prefix="/api/contas", tags=["Contas"])
+log = logging.getLogger("api-gateway")
+
+# Códigos gRPC que indicam serviço fora do ar ou sem resposta no prazo.
+_SEM_RESPOSTA = (grpc.StatusCode.UNAVAILABLE, grpc.StatusCode.DEADLINE_EXCEEDED)
 
 
 def _conta_saida(resposta: conta_pb2.ConsultarSaldoResponse) -> ContaSaida:
@@ -40,7 +46,11 @@ async def minha_conta(
 @router.get(
     "/me/extrato",
     response_model=ExtratoSaida,
-    responses={400: {"model": ErroSaida}, 401: {"model": ErroSaida}},
+    responses={
+        400: {"model": ErroSaida},
+        401: {"model": ErroSaida},
+        503: {"model": ErroSaida, "description": "conta-service indisponível"},
+    },
     summary="Saldo (conta-service) e últimas transações (pagamento-service)",
 )
 async def extrato(
@@ -50,6 +60,7 @@ async def extrato(
 ):
     # Orquestração no gateway: as duas consultas vão para serviços diferentes (Java e
     # Python) ao mesmo tempo, e as respostas são combinadas num único JSON.
+    # return_exceptions=True: a falha de um serviço não cancela a consulta ao outro.
     saldo, lista = await asyncio.gather(
         clientes.contas.ConsultarSaldo(
             conta_pb2.ConsultarSaldoRequest(conta=usuario.conta),
@@ -59,6 +70,20 @@ async def extrato(
             pagamento_pb2.ListarTransacoesRequest(conta=usuario.conta, limite=limite),
             timeout=clientes.timeout,
         ),
+        return_exceptions=True,
     )
+    # Sem o saldo não há o que mostrar: o erro segue para o tratador (503, 404...).
+    if isinstance(saldo, BaseException):
+        raise saldo
+
+    # Degradação: se só o pagamento-service estiver fora do ar (depois das novas
+    # tentativas do canal), o saldo é devolvido com a lista vazia e um aviso, em vez
+    # de a tela inteira falhar por causa do histórico.
+    if isinstance(lista, grpc.aio.AioRpcError) and lista.code() in _SEM_RESPOSTA:
+        log.warning("Extrato de %s sem histórico: pagamento-service respondeu %s", usuario.conta, lista.code().name)
+        return ExtratoSaida(conta=_conta_saida(saldo), transacoes=[], historico_disponivel=False)
+    if isinstance(lista, BaseException):
+        raise lista
+
     transacoes = [TransacaoSaida.de_protobuf(t) for t in lista.transacoes]
     return ExtratoSaida(conta=_conta_saida(saldo), transacoes=transacoes)
