@@ -24,7 +24,8 @@ service PagamentoService {
       returns (ProcessarTransacaoResponse);
 
   // Lista as transações em que a conta aparece como origem ou destino,
-  // da mais recente para a mais antiga.
+  // da mais recente para a mais antiga. Transferências recebidas só aparecem
+  // para o destinatário depois de aprovadas; a mesma regra vale em ConsultarTransacao.
   rpc ListarTransacoes(ListarTransacoesRequest)
       returns (ListarTransacoesResponse);
 

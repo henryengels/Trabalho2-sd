@@ -1,0 +1,175 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<title>Fintech SD — Relatório Técnico</title>
+<style>
+  @page { size: A4; margin: 17mm 17mm 16mm 17mm; }
+  * { box-sizing: border-box; }
+  body { font-family: "Segoe UI", Helvetica, Arial, sans-serif; font-size: 10pt; line-height: 1.38; color: #0f172a; margin: 0; }
+  h1 { font-size: 19pt; margin: 0 0 2pt; color: #0f766e; }
+  h2 { font-size: 12.5pt; margin: 13pt 0 5pt; padding-bottom: 2pt; border-bottom: 1.5px solid #0f766e; color: #0f172a; break-after: avoid; }
+  h3 { font-size: 10.6pt; margin: 8pt 0 3pt; break-after: avoid; }
+  p { margin: 0 0 5pt; text-align: justify; }
+  ul { margin: 0 0 5pt; padding-left: 15pt; }
+  li { margin-bottom: 2pt; }
+  .sub { color: #475569; font-size: 10pt; margin-bottom: 1pt; }
+  .cabecalho { border-bottom: 2px solid #0f766e; padding-bottom: 7pt; margin-bottom: 8pt; }
+  table { border-collapse: collapse; width: 100%; margin: 4pt 0 7pt; font-size: 9.2pt; break-inside: avoid; }
+  th, td { border: 1px solid #cbd5e1; padding: 3.2pt 5pt; vertical-align: top; text-align: left; }
+  th { background: #f0fdfa; font-weight: 600; }
+  code { font-family: Consolas, "Courier New", monospace; font-size: 8.9pt; background: #f1f5f9; padding: 0 2pt; border-radius: 2px; }
+  a { color: #0f5fa8; text-decoration: none; word-break: break-all; }
+  figure { margin: 5pt 0 4pt; text-align: center; break-inside: avoid; }
+  figure img { width: 100%; border: 1px solid #e2e8f0; border-radius: 4px; }
+  figcaption { font-size: 8.8pt; color: #475569; margin-top: 2pt; }
+  .nota { font-size: 9.2pt; color: #334155; }
+</style>
+</head>
+<body>
+
+<div class="cabecalho">
+  <h1>Fintech SD — pagamentos em microsserviços no Cloud Run</h1>
+  <p class="sub">Relatório técnico · Sistemas Distribuídos · Instituto de Informática, UFG · dezembro de 2026</p>
+  <p class="sub"><strong>Equipe:</strong> Henry Engels de Aguiar, Paulo Francisco Oliveira Teles e Matheus Santana de Moura</p>
+  <p class="sub"><strong>Código-fonte:</strong> <a href="https://github.com/henryengels/Trabalho2-sd">https://github.com/henryengels/Trabalho2-sd</a>
+     · <strong>Aplicação:</strong> <a href="https://frontend-k7xfuv6l6q-uc.a.run.app">https://frontend-k7xfuv6l6q-uc.a.run.app</a></p>
+</div>
+
+<h2>1. Contexto de negócio e motivação</h2>
+<p>O sistema é uma fintech de pagamentos: cada cliente abre uma conta digital, deposita, transfere para outras
+contas e consulta saldo, extrato e comprovantes. O domínio foi escolhido porque torna concretos os problemas
+centrais de um sistema distribuído. Débito e crédito precisam acontecer juntos ou não acontecer; duas
+transferências simultâneas não podem gastar o mesmo saldo; e uma falha de rede no meio de uma operação não
+pode deixar o histórico dizendo uma coisa e o saldo outra.</p>
+<p>O projeto evoluiu ao longo do semestre. Começou com dois serviços Java trocando mensagens gRPC, saldos em
+memória e um cliente de terminal. Depois ganhou frontend web, API Gateway, um segundo microsserviço em outra
+linguagem e banco de dados real, executando em uma máquina virtual com Docker Compose. Nesta etapa final a
+aplicação deixa a máquina virtual: cada componente é uma imagem de contêiner publicada no Artifact Registry
+e executada no Cloud Run, com o banco no Cloud SQL. A motivação é operacional. Em vez de administrar sistema
+operacional, Docker, certificado e reinícios de uma VM, a plataforma cuida de HTTPS, escala, substituição de
+instâncias e coleta de logs, e a equipe se concentra no comportamento do sistema diante de falhas.</p>
+
+<h2>2. Arquitetura</h2>
+<figure>
+  <img src="arquitetura.png" alt="Diagrama da arquitetura no Google Cloud">
+  <figcaption>Figura 1 — Serviços gerenciados utilizados no Google Cloud. Não há máquina virtual na arquitetura.</figcaption>
+</figure>
+<p>O navegador acessa apenas o serviço <code>frontend</code>, que entrega as páginas e encaminha as chamadas
+<code>/api</code> ao <code>api-gateway</code> por HTTPS. O gateway valida o JSON, confere o token JWT do
+usuário e converte cada operação em uma chamada gRPC. O <code>conta-service</code> é o dono das contas e o
+único componente que altera saldos. O <code>pagamento-service</code> é o dono do histórico: registra cada
+transação, pede a movimentação ao <code>conta-service</code> e grava o desfecho. Cada microsserviço tem o
+próprio banco e o próprio usuário na instância do Cloud SQL (<em>database-per-service</em>), e um só obtém
+dados do outro pela API gRPC.</p>
+
+<table>
+  <tr><th style="width:21%">Serviço gerenciado</th><th>Uso no sistema</th></tr>
+  <tr><td><strong>Cloud Run</strong></td><td>Quatro serviços em contêineres: <code>frontend</code>, <code>api-gateway</code>, <code>conta-service</code> e <code>pagamento-service</code>. Endereço HTTPS com certificado gerenciado, escala automática e revisões a cada implantação.</td></tr>
+  <tr><td><strong>Cloud SQL</strong></td><td>PostgreSQL 18 com os bancos <code>fintech_contas</code> e <code>fintech_pagamentos</code>. Sem IP liberado: o acesso é cifrado e autorizado pelo IAM (conector JDBC no serviço Java, socket <code>/cloudsql</code> no serviço Python).</td></tr>
+  <tr><td><strong>Artifact Registry</strong></td><td>Repositório Docker <code>fintech</code> com as quatro imagens, uma etiqueta por implantação.</td></tr>
+  <tr><td><strong>Cloud Build</strong></td><td>Constrói as quatro imagens em paralelo a partir dos Dockerfiles (<code>cloudbuild.yaml</code>).</td></tr>
+  <tr><td><strong>Secret Manager</strong></td><td>Segredo de assinatura do JWT e senhas dos usuários do banco, entregues aos serviços como variáveis de ambiente.</td></tr>
+  <tr><td><strong>Cloud Logging</strong></td><td>Logs dos quatro serviços. O identificador da transação aparece no gateway, no serviço de pagamentos e no de contas, o que permite seguir uma operação de ponta a ponta.</td></tr>
+  <tr><td><strong>IAM</strong></td><td>Conta de serviço <code>fintech-run</code> com os papéis mínimos: conectar ao Cloud SQL, ler os três segredos e invocar os dois serviços gRPC.</td></tr>
+</table>
+
+<p><strong>Segurança entre os serviços.</strong> O frontend e o gateway são públicos. Os dois serviços gRPC têm
+endereço HTTPS, mas foram implantados sem acesso anônimo: cada chamada precisa trazer um token de identidade
+da conta de serviço do sistema, obtido no servidor de metadados do Cloud Run, sem chave guardada em arquivo.
+Assim o navegador só alcança os microsserviços passando pelo gateway, onde estão a autenticação JWT, a
+validação das entradas e a regra de que a conta de origem vem sempre do token, nunca do corpo da requisição.</p>
+
+<h2>3. Tecnologias e frameworks</h2>
+<table>
+  <tr><th style="width:17%">Componente</th><th style="width:33%">Tecnologias</th><th>Papel</th></tr>
+  <tr><td>Frontend</td><td>HTML, CSS e JavaScript sem framework; nginx 1.27</td><td>Telas de acesso, painel, depósito, transferência e extrato. O nginx acrescenta cabeçalhos de segurança (HSTS, CSP), limite de requisições no login e o proxy de <code>/api</code>.</td></tr>
+  <tr><td>API Gateway</td><td>Python 3.12, FastAPI, Pydantic, PyJWT, grpcio (assíncrono)</td><td>Ponto único de entrada REST. Valida, autentica, traduz JSON em Protobuf e combina respostas dos dois serviços. Documentação Swagger em <code>/api/docs</code>.</td></tr>
+  <tr><td>conta-service</td><td>Java 21, grpc-java, JDBC, HikariCP, BCrypt, conector Cloud SQL</td><td>Cadastro, login, saldo, transferência e depósito, em transações ACID com <code>SELECT ... FOR UPDATE</code>.</td></tr>
+  <tr><td>pagamento-service</td><td>Python 3.12, grpcio, psycopg 3 com pool</td><td>Registro, extrato e comprovante das transações; novas tentativas e conciliação com o serviço de contas.</td></tr>
+  <tr><td>Contratos</td><td>Protocol Buffers 3 e gRPC</td><td>Dois arquivos <code>.proto</code> são a fonte única dos stubs Java e Python, o que garante a interoperabilidade entre as linguagens.</td></tr>
+  <tr><td>Banco de dados</td><td>PostgreSQL 18 (Cloud SQL)</td><td>Persistência real, sem dados simulados. Restrições no próprio banco, como saldo não negativo, e tempos-limite de bloqueio e de comando.</td></tr>
+  <tr><td>Empacotamento</td><td>Docker <em>multi-stage</em>, Cloud Build, script de implantação</td><td>Maven, JDK e o compilador de Protobuf ficam no estágio de build; a imagem final leva só o ambiente de execução e roda com usuário sem privilégios.</td></tr>
+</table>
+<p>O repositório contém os Dockerfiles de cada componente, o <code>cloudbuild.yaml</code>, o script
+<code>scripts/implantar-cloud-run.sh</code> (segredos, conta de serviço, build e implantação dos quatro
+serviços), os scripts de banco (<code>banco/preparar-bancos.sql</code> e um <code>schema.sql</code> por
+serviço) e um teste de ponta a ponta com 26 verificações, que passou integralmente contra os endereços do
+Cloud Run. O mesmo sistema sobe localmente com Docker Compose, para desenvolvimento.</p>
+
+<h2>4. Estratégia de resiliência</h2>
+<p>A operação mais delicada é a que atravessa os dois microsserviços: o <code>pagamento-service</code> registra a
+transação e chama o <code>conta-service</code>, que move o dinheiro. Se a resposta dessa chamada não chega, o
+chamador não sabe se o dinheiro foi movido. Repetir às cegas debitaria duas vezes; desistir e marcar a
+transação como falha poderia contradizer um débito já gravado. A estratégia combina quatro mecanismos.</p>
+
+<h3>4.1 Chave de idempotência</h3>
+<p>O identificador da transação (UUID) acompanha as chamadas <code>Transferir</code> e <code>Depositar</code> como
+chave de idempotência. O <code>conta-service</code> grava essa chave na tabela <code>conta.movimentacoes</code>
+dentro da mesma transação de banco que altera os saldos: chave e saldos são confirmados juntos ou desfeitos
+juntos. Quando uma chave já gravada chega de novo, o serviço devolve o resultado guardado e não toca nos
+saldos. Uma trava por chave coloca em fila duas chamadas simultâneas com o mesmo identificador.</p>
+
+<h3>4.2 Novas tentativas automáticas</h3>
+<ul>
+  <li><strong>Movimentações (pagamento → contas).</strong> Com a idempotência, repetir é seguro. Quando a chamada
+  termina sem resposta, o <code>pagamento-service</code> tenta de novo com a mesma chave, até 4 vezes, com 3 s por
+  tentativa e esperas de 0,5 s, 1 s e 2 s, sempre dentro do prazo de 10 s recebido do gateway.</li>
+  <li><strong>Leituras (gateway → serviços).</strong> Os canais gRPC do gateway têm política de <em>retry</em> para
+  consultas de saldo, login, extrato e comprovante: até 4 tentativas com espera exponencial. Depósitos e
+  transferências ficam fora dessa política, porque cada chamada ao serviço de pagamentos registra uma
+  transação nova.</li>
+</ul>
+
+<h3>4.3 Conciliação</h3>
+<p>Se as tentativas se esgotam, a transação não é marcada como falha: fica <code>PENDENTE</code> e o cliente
+recebe 503. Na leitura seguinte do extrato ou do comprovante, o <code>pagamento-service</code> pergunta ao
+<code>conta-service</code> (<code>ConsultarMovimentacao</code>) se a chave daquela transação foi gravada. Se foi,
+a transação vira <code>APROVADA</code>; se não, vira <code>FALHA</code>. O histórico converge para o que de fato
+aconteceu com o dinheiro, mesmo que o serviço de contas tenha caído logo depois de gravar. Só são conferidas
+transações com mais de 30 s, prazo maior que a duração máxima de uma operação.</p>
+
+<h3>4.4 Degradação e limites de tempo</h3>
+<ul>
+  <li><strong>Queda do serviço de pagamentos.</strong> O extrato combina saldo (contas) e histórico (pagamentos).
+  Se só o histórico estiver indisponível, o gateway devolve o saldo com um indicador, e o painel avisa que o
+  histórico está temporariamente fora do ar, em vez de a tela inteira falhar.</li>
+  <li><strong>Prazos em cadeia.</strong> Toda chamada gRPC tem prazo. O <code>conta-service</code> confere, antes do
+  <em>commit</em>, se quem chamou já desistiu; nesse caso desfaz a operação.</li>
+  <li><strong>Banco.</strong> Tempo-limite de 2 s para bloqueios e 5 s por comando. Uma conta ocupada resulta em
+  409 e nada é gravado.</li>
+  <li><strong>Plataforma.</strong> Os serviços tratam o sinal de encerramento do Cloud Run, terminam as chamadas em
+  andamento e fecham as conexões; a plataforma inicia outra instância.</li>
+</ul>
+
+<table>
+  <tr><th style="width:36%">Falha</th><th style="width:40%">Reação do sistema</th><th>Resultado para o usuário</th></tr>
+  <tr><td>Contas grava a operação e a resposta se perde</td><td>Nova tentativa com a mesma chave recebe o resultado gravado</td><td>201; dinheiro movido uma única vez</td></tr>
+  <tr><td>Contas fora do ar por poucos segundos</td><td>Até 4 tentativas com espera crescente</td><td>201, com atraso</td></tr>
+  <tr><td>Contas fora do ar por mais tempo</td><td>Transação <code>PENDENTE</code>; conciliação quando o serviço volta</td><td>503; depois o extrato mostra o desfecho real</td></tr>
+  <tr><td>Pagamentos fora do ar, em uma consulta</td><td><em>Retry</em> do canal; extrato degradado</td><td>Saldo visível, aviso sobre o histórico</td></tr>
+  <tr><td>Pagamentos fora do ar, em uma movimentação</td><td>Sem repetição no gateway</td><td>503; nada é gravado</td></tr>
+</table>
+
+<p><strong>Demonstração.</strong> No Cloud Run não se derruba um contêiner à mão. Os dois microsserviços aceitam a
+variável de ambiente <code>SIMULAR_FALHA</code>, alterável no painel do serviço: <code>perder-resposta</code> faz o
+<code>conta-service</code> gravar a operação e responder com erro na primeira tentativa, e
+<code>indisponivel</code> faz o serviço recusar todas as chamadas. Com isso é possível mostrar, ao vivo e nos
+registros do Cloud Logging, a tentativa perdida, a repetição reconhecida pela chave
+(<code>repetida=true</code>), a transação pendente e a conciliação.</p>
+
+<h2>5. Endereços públicos HTTPS</h2>
+<table>
+  <tr><th style="width:19%">Serviço (Cloud Run)</th><th style="width:47%">Endereço</th><th>Acesso</th></tr>
+  <tr><td>frontend</td><td><a href="https://frontend-k7xfuv6l6q-uc.a.run.app">https://frontend-k7xfuv6l6q-uc.a.run.app</a></td><td>Público. Interface web da aplicação.</td></tr>
+  <tr><td>api-gateway</td><td><a href="https://api-gateway-k7xfuv6l6q-uc.a.run.app">https://api-gateway-k7xfuv6l6q-uc.a.run.app</a></td><td>Público. API REST; Swagger em <a href="https://api-gateway-k7xfuv6l6q-uc.a.run.app/api/docs">/api/docs</a>.</td></tr>
+  <tr><td>conta-service</td><td><a href="https://conta-service-k7xfuv6l6q-uc.a.run.app">https://conta-service-k7xfuv6l6q-uc.a.run.app</a></td><td>gRPC sobre HTTPS. Exige token de identidade do IAM; no navegador responde 403.</td></tr>
+  <tr><td>pagamento-service</td><td><a href="https://pagamento-service-k7xfuv6l6q-uc.a.run.app">https://pagamento-service-k7xfuv6l6q-uc.a.run.app</a></td><td>gRPC sobre HTTPS. Exige token de identidade do IAM; no navegador responde 403.</td></tr>
+</table>
+<p class="nota">Região <code>us-central1</code>, projeto <code>sistemasdistribuidos-2026</code>. O banco de dados é a instância
+<code>fintech-db</code> do Cloud SQL, acessível apenas pelos dois microsserviços. O passo a passo de implantação,
+as variáveis de ambiente de cada serviço e o roteiro da demonstração de falhas estão em
+<code>docs/gcp.md</code>, no repositório.</p>
+
+</body>
+</html>

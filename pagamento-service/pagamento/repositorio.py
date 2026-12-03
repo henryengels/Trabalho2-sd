@@ -84,12 +84,21 @@ class TransacaoRepositorio:
             )
 
     def listar(self, conta: str, limite: int) -> list[TransacaoRegistrada]:
+        """Transações da conta, da mais recente para a mais antiga.
+
+        Quem iniciou a operação (origem da transferência ou dono do depósito) vê todas.
+        Para quem recebe, transferências recusadas ou com falha ficam de fora: são
+        tentativas de outra pessoa que não mexeram no saldo dele. As PENDENTE recebidas
+        vêm junto apenas para o serviço poder conciliá-las antes de decidir se mostra.
+        """
         with self._pool.connection() as conexao:
             linhas = conexao.execute(
                 f"""
                 SELECT {_COLUNAS}
                 FROM pagamento.transacoes
-                WHERE conta_origem = %s OR conta_destino = %s
+                WHERE conta_origem = %s
+                   OR (conta_destino = %s
+                       AND (conta_origem IS NULL OR status IN ('APROVADA', 'PENDENTE')))
                 ORDER BY criada_em DESC
                 LIMIT %s
                 """,

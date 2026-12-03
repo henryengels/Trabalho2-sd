@@ -17,7 +17,7 @@ Google Cloud (**Cloud Run** e **Cloud SQL**), sem nenhuma máquina virtual:
 
 **Equipe:** Henry Engels de Aguiar, Paulo Francisco Oliveira Teles e Matheus Santana de Moura.
 
-Repositório: <https://github.com/henryengels/Trabalho2-sd> · Apresentação: [docs/apresentacao.pdf](docs/apresentacao.pdf)
+Repositório: <https://github.com/henryengels/Trabalho2-sd> · Aplicação: <https://frontend-k7xfuv6l6q-uc.a.run.app> · Relatório técnico: [docs/relatorio.pdf](docs/relatorio.pdf)
 
 ## Arquitetura
 

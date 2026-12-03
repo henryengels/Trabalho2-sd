@@ -125,6 +125,7 @@ class PagamentoServiceImpl(pagamento_pb2_grpc.PagamentoServiceServicer):
         limite = max(1, min(limite, LIMITE_MAXIMO))
 
         transacoes = self._conciliar(self._repositorio.listar(request.conta, limite))
+        transacoes = [t for t in transacoes if _visivel_para(t, request.conta)]
         print(f"Extrato consultado: conta={request.conta}, itens={len(transacoes)}")
         return pagamento_pb2.ListarTransacoesResponse(transacoes=[_para_mensagem(t) for t in transacoes])
 
@@ -143,6 +144,8 @@ class PagamentoServiceImpl(pagamento_pb2_grpc.PagamentoServiceServicer):
             # a terceiros que o identificador existe.
             context.abort(grpc.StatusCode.NOT_FOUND, "Transação não encontrada.")
         transacao = self._conciliar([transacao])[0]
+        if not _visivel_para(transacao, request.conta):
+            context.abort(grpc.StatusCode.NOT_FOUND, "Transação não encontrada.")
         print(f"Transação consultada: id={transacao_id}, conta={request.conta}")
         return _para_mensagem(transacao)
 
@@ -206,6 +209,16 @@ def _validar_entrada(context, valor: int, *contas: str) -> None:
         context.abort(grpc.StatusCode.INVALID_ARGUMENT, "Conta é obrigatória.")
     if valor <= 0:
         context.abort(grpc.StatusCode.INVALID_ARGUMENT, "Valor deve ser maior que zero.")
+
+
+def _visivel_para(transacao: TransacaoRegistrada, conta: str) -> bool:
+    """Quem recebe uma transferência só a vê depois de aprovada.
+
+    Recusas e falhas interessam a quem tentou enviar; para o destinatário, nada
+    aconteceu na conta dele. Depósitos (sem origem) são sempre do próprio dono.
+    """
+    iniciada_pela_conta = transacao.conta_origem in (None, "", conta)
+    return iniciada_pela_conta or transacao.status == "APROVADA"
 
 
 def _para_mensagem(transacao: TransacaoRegistrada) -> pagamento_pb2.Transacao:
